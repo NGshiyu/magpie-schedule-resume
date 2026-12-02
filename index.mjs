@@ -1,26 +1,35 @@
-// Page plugin. The window page is a sandboxed signpost (connect-src 'none');
-// this process serves the real UI on 127.0.0.1:3488. Export only the plugin.
+// Page plugin. Magpie calls server() in the host process. The window page is a
+// sandboxed signpost (connect-src 'none'); the real UI is http://127.0.0.1:<port>.
 
 import { startServer } from "./lib/server.mjs";
 
 const PORT = 3488;
+const key = "__magpieScheduleResume";
 
-if (!globalThis.__magpieScheduleResume) {
-  globalThis.__magpieScheduleResume = startServer({ port: PORT })
-    .then((info) => {
-      console.log(`[schedule-resume] http://127.0.0.1:${info.port}`);
-      return info;
-    })
-    .catch((err) => {
-      console.error("[schedule-resume]", err?.message || err);
-      return null;
-    });
+function chosenPort(options) {
+  const value = Number(options?.port);
+  return Number.isInteger(value) && value > 0 && value < 65536 ? value : PORT;
 }
 
 export default {
   id: "magpie-schedule-resume",
-  server: async () => {
-    await globalThis.__magpieScheduleResume;
+  async server(_input, options) {
+    if (!globalThis[key]) {
+      const port = chosenPort(options);
+      globalThis[key] = startServer({ port }).then(
+        (info) => {
+          console.log(`[schedule-resume] http://127.0.0.1:${info.port}`);
+          return info;
+        },
+        (err) => {
+          globalThis[key] = null;
+          console.error("[schedule-resume]", err?.message || err);
+          throw err;
+        },
+      );
+    }
+    // A busy port retries in the background. Don't hold the host until it frees.
+    await Promise.race([globalThis[key], new Promise((resolve) => setTimeout(resolve, 3000))]);
     return {};
   },
 };

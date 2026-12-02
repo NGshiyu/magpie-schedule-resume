@@ -21,17 +21,24 @@
   const q = new URLSearchParams();
   if (theme) q.set("theme", theme);
 
-  function stillHere(p) {
-    setTimeout(() => {
-      const said = document.getElementById("said");
-      if (!said) return;
-      said.textContent = `本机计划服务没在听 127.0.0.1:${p}。把插件关掉再打开，或看 magpie 日志里的 schedule-resume。`;
-    }, 5000);
+  function openWhenUp(p, url) {
+    let n = 0;
+    const tick = () => {
+      n += 1;
+      if (n === 3) {
+        const said = document.getElementById("said");
+        if (said) {
+          said.textContent = `本机计划服务没在听 127.0.0.1:${p}。把插件关掉再打开，或看 magpie 日志里的 schedule-resume。`;
+        }
+      }
+      location.replace(url);
+    };
+    tick();
+    setInterval(tick, 2000);
   }
 
   if (service) {
-    stillHere(port);
-    location.replace(`${service}?${q}`);
+    openWhenUp(port, `${service}?${q}`);
     return;
   }
   const target = `http://127.0.0.1:${port}/?${q}`;
@@ -47,6 +54,5 @@
     said.after(go);
     return;
   }
-  stillHere(port);
-  location.replace(target);
+  openWhenUp(port, target);
 })();

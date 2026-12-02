@@ -1,85 +1,198 @@
 const $ = (id) => document.getElementById(id);
-const state = { sessions: [], quotas: [], jobs: [], picked: null, theme: "" };
+const state = {
+  sessions: [],
+  quotas: [],
+  jobs: [],
+  agents: [],
+  picked: null,
+  agent: "",
+  quotaError: "",
+  page: 1,
+};
 
 const params = new URLSearchParams(location.search);
 if (params.get("theme") === "dark" || params.get("theme") === "light") {
   document.documentElement.dataset.theme = params.get("theme");
 }
 
-function when(iso) {
-  const t = Date.parse(iso);
-  if (!t) return "";
-  const sec = Math.round((Date.now() - t) / 1000);
-  if (sec < 60) return "刚刚";
-  if (sec < 3600) return `${Math.round(sec / 60)} 分钟前`;
-  if (sec < 86400) return `${Math.round(sec / 3600)} 小时前`;
-  return `${Math.round(sec / 86400)} 天前`;
-}
-
 async function api(path, opts) {
   const res = await fetch(path, {
     ...opts,
-    headers: { "content-type": "application/json", ...(opts?.headers || {}) },
+    headers: {
+      "content-type": "application/json",
+      "x-sr-token": globalThis.__SR_TOKEN || "",
+      ...(opts?.headers || {}),
+    },
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
   return body;
 }
 
-function formBody() {
-  const target = document.querySelector("input[name=target]:checked")?.value || "";
-  return {
-    agent: state.picked.agent,
-    id: state.picked.id,
-    h: $("h").value,
-    m: $("m").value,
-    s: $("s").value,
-    at: $("at").value,
-    wait: $("use-quota").checked ? $("quota").value : "",
-    target,
-    args: $("args").value,
-  };
+function catalog(id) {
+  return state.agents.find((a) => a.id === id);
 }
 
-function renderGroups() {
-  const q = $("q").value.trim().toLowerCase();
-  const box = $("groups");
-  box.replaceChildren();
-  const groups = new Map();
+function official(id) {
+  return catalog(id)?.name || id || "未知";
+}
+
+function letter(id, large) {
+  const s = document.createElement("span");
+  s.className = large ? "letter lg" : "letter";
+  s.textContent = official(id).slice(0, 1);
+  return s;
+}
+
+function iconEl(id, large) {
+  const file = catalog(id)?.icon;
+  if (!file) return letter(id, large);
+  const img = document.createElement("img");
+  if (large) img.className = "lg";
+  img.src = `/icons/${encodeURIComponent(file)}`;
+  img.alt = "";
+  img.width = large ? 28 : 20;
+  img.height = large ? 28 : 20;
+  img.addEventListener("error", () => img.replaceWith(letter(id, large)));
+  return img;
+}
+
+function counts() {
+  const m = new Map();
   for (const s of state.sessions) {
-    const title = String(s.title || "");
-    if (q && !title.toLowerCase().includes(q)) continue;
     const key = s.agent || "unknown";
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(s);
+    m.set(key, (m.get(key) || 0) + 1);
   }
-  if (!state.sessions.length) return;
-  if (!groups.size) {
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
+}
+
+function renderAgentButton() {
+  const body = $("agent-btn-body");
+  body.replaceChildren();
+  if (!state.agent) {
+    body.textContent = "没有会话";
+    return;
+  }
+  const name = document.createElement("span");
+  name.className = "agent-name";
+  name.textContent = official(state.agent);
+  body.append(iconEl(state.agent, false), name);
+}
+
+function closeMenu() {
+  $("agent-list").hidden = true;
+  $("agent-btn").setAttribute("aria-expanded", "false");
+}
+
+function openMenu() {
+  $("agent-list").hidden = false;
+  $("agent-btn").setAttribute("aria-expanded", "true");
+  const menu = $("agent-list");
+  const current = menu.querySelector('[aria-selected="true"]') || menu.querySelector("[role=option]");
+  current?.focus();
+}
+
+function renderAgentMenu() {
+  const menu = $("agent-list");
+  menu.replaceChildren();
+  for (const [id, n] of counts()) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", id === state.agent ? "true" : "false");
+    const name = document.createElement("span");
+    name.textContent = official(id);
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = String(n);
+    btn.append(iconEl(id, false), name, count);
+    btn.addEventListener("click", () => selectAgent(id));
+    btn.addEventListener("keydown", (ev) => {
+      const items = [...menu.querySelectorAll("[role=option]")];
+      const i = items.indexOf(btn);
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        items[Math.min(i + 1, items.length - 1)]?.focus();
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        items[Math.max(i - 1, 0)]?.focus();
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        items[0]?.focus();
+      } else if (ev.key === "End") {
+        ev.preventDefault();
+        items.at(-1)?.focus();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeMenu();
+        $("agent-btn").focus();
+      }
+    });
+    menu.append(btn);
+  }
+}
+
+function selectAgent(id) {
+  state.agent = id;
+  state.page = 1;
+  if (state.picked && state.picked.agent !== id) {
+    state.picked = null;
+    $("form").hidden = true;
+    $("empty").hidden = false;
+  }
+  closeMenu();
+  renderAgentButton();
+  renderAgentMenu();
+  renderSessions();
+}
+
+function pageSize() {
+  const n = Number($("page-size").value);
+  return n === 20 || n === 50 ? n : 10;
+}
+
+function renderSessions() {
+  const q = $("q").value.trim().toLowerCase();
+  const box = $("sessions");
+  box.replaceChildren();
+  const rows = state.sessions.filter((s) => {
+    if ((s.agent || "unknown") !== state.agent) return false;
+    const title = String(s.title || "");
+    return !q || title.toLowerCase().includes(q);
+  });
+  const size = pageSize();
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  if (state.page > pages) state.page = pages;
+  if (state.page < 1) state.page = 1;
+  const slice = rows.slice((state.page - 1) * size, state.page * size);
+  $("page-prev").disabled = state.page <= 1 || !rows.length;
+  $("page-next").disabled = state.page >= pages || !rows.length;
+  $("page-no").textContent = rows.length ? `${state.page}/${pages}` : "";
+  if (!state.sessions.length) {
+    $("list-state").textContent = "正在读取会话…";
+    return;
+  }
+  if (!rows.length) {
     $("list-state").textContent = "没有标题对得上的会话。";
     return;
   }
-  $("list-state").textContent = `${[...groups.values()].reduce((n, a) => n + a.length, 0)} 条`;
-  for (const [agent, rows] of groups) {
-    const details = document.createElement("details");
-    details.open = true;
-    const summary = document.createElement("summary");
-    summary.textContent = `${agent} · ${rows.length}`;
-    details.append(summary);
-    for (const s of rows) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "session";
-      btn.setAttribute("aria-pressed", state.picked?.id === s.id && state.picked?.agent === s.agent ? "true" : "false");
-      const title = document.createElement("span");
-      title.textContent = s.title || s.id;
-      const meta = document.createElement("small");
-      const folder = String(s.cwd || "").split("/").filter(Boolean).pop() || "";
-      meta.textContent = `${when(s.last)} · ${folder}`;
-      btn.append(title, meta);
-      btn.addEventListener("click", () => pick(s));
-      details.append(btn);
-    }
-    box.append(details);
+  $("list-state").textContent = `${rows.length} 条`;
+  for (const s of slice) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "session";
+    const on = state.picked?.id === s.id && state.picked?.agent === s.agent;
+    btn.setAttribute("aria-pressed", on ? "true" : "false");
+    const id = document.createElement("span");
+    id.className = "sid";
+    id.textContent = s.id;
+    const title = document.createElement("span");
+    title.className = "secondary clamp";
+    title.textContent = s.title || "（无标题）";
+    if (s.title) title.title = s.title;
+    btn.append(id, title);
+    btn.addEventListener("click", () => pick(s));
+    box.append(btn);
   }
 }
 
@@ -87,15 +200,14 @@ function pick(s) {
   state.picked = s;
   $("empty").hidden = true;
   $("form").hidden = false;
-  $("picked-title").textContent = s.title || s.id;
-  $("picked-meta").textContent = `${s.agent} · ${s.cwd || "没有目录"}`;
+  $("picked-icon").replaceChildren(iconEl(s.agent, false));
+  $("picked-title").textContent = `${official(s.agent)} · ${s.id}`;
+  $("picked-name").textContent = s.title || "（无标题）";
+  $("picked-dir").textContent = s.cwd || "没有目录";
   const agents = $("agents");
   agents.replaceChildren();
-  const choices = [{ agent: "", label: `原会话（${s.agent}）` }].concat(
-    (s.carry || []).map((c) => ({
-      agent: c.agent,
-      label: c.convert ? `${c.agent}（转换后新会话）` : `${c.agent}（原文件继续）`,
-    })),
+  const choices = [{ agent: s.agent, value: "" }].concat(
+    (s.carry || []).map((c) => ({ agent: c.agent, value: c.agent })),
   );
   for (const c of choices) {
     const label = document.createElement("label");
@@ -103,10 +215,18 @@ function pick(s) {
     const input = document.createElement("input");
     input.type = "radio";
     input.name = "target";
-    input.value = c.agent;
-    if (!c.agent) input.checked = true;
-    input.addEventListener("change", refreshPreview);
-    label.append(input, document.createTextNode(c.label));
+    input.value = c.value;
+    if (!c.value) {
+      input.checked = true;
+      const dot = document.createElement("span");
+      dot.className = "live";
+      dot.title = "原会话";
+      label.append(dot);
+    }
+    const name = document.createElement("span");
+    name.className = "agent-name";
+    name.textContent = official(c.agent);
+    label.append(input, iconEl(c.agent, false), name);
     agents.append(label);
   }
   const hints = {
@@ -117,8 +237,207 @@ function pick(s) {
     pi: "插在 pi 和 --session 之间",
   };
   $("args-hint").textContent = hints[s.agent] || "插在该智能体恢复命令里约定的位置；认不出的命令则附在末尾。";
-  renderGroups();
+  renderSessions();
+  syncGates();
+  showFire();
   refreshPreview();
+}
+
+function windowLabel(w) {
+  const pct = typeof w.remaining === "number" ? `剩余 ${Math.round(w.remaining)}%` : "剩余未知";
+  const reset = w.resetsAt && !Number.isNaN(Date.parse(w.resetsAt))
+    ? ` · ${new Date(w.resetsAt).toLocaleString()} 重置`
+    : "";
+  const aside = w.aside ? "（附带）" : "";
+  return `${w.name}${aside} · ${pct}${reset}`;
+}
+
+function paintQuotaBtn() {
+  const n = $("quotas").querySelectorAll("input:checked").length;
+  $("quota-btn").textContent = n ? `已选 ${n} 项` : "选择订阅";
+}
+
+function renderQuotas() {
+  const box = $("quotas");
+  const kept = new Set(
+    [...box.querySelectorAll("input:checked")].map((el) => `${el.dataset.account}\0${el.dataset.window}`),
+  );
+  box.replaceChildren();
+  if (!state.quotas.length) {
+    const p = document.createElement("p");
+    p.className = "secondary";
+    p.textContent = state.quotaError || "没有读到额度";
+    box.append(p);
+    paintQuotaBtn();
+    return;
+  }
+  for (const q of state.quotas) {
+    const group = document.createElement("div");
+    group.className = "group";
+    group.textContent = q.label;
+    box.append(group);
+    if (!q.windows?.length) {
+      const dead = document.createElement("button");
+      dead.type = "button";
+      dead.disabled = true;
+      dead.textContent = "没有窗口";
+      box.append(dead);
+      continue;
+    }
+    for (const w of q.windows) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.setAttribute("role", "option");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.tabIndex = -1;
+      input.dataset.account = q.id;
+      input.dataset.window = w.name;
+      input.checked = kept.has(`${q.id}\0${w.name}`);
+      btn.setAttribute("aria-selected", input.checked ? "true" : "false");
+      const text = document.createElement("span");
+      text.textContent = windowLabel(w);
+      btn.append(input, text);
+      btn.addEventListener("click", () => {
+        if ($("quota-btn").disabled) return;
+        input.checked = !input.checked;
+        btn.setAttribute("aria-selected", input.checked ? "true" : "false");
+        paintQuotaBtn();
+        refreshPreview();
+      });
+      box.append(btn);
+    }
+  }
+  syncGates();
+  paintQuotaBtn();
+}
+
+function syncQuota() {
+  const on = $("use-quota").checked;
+  $("quota-box").dataset.off = on ? "false" : "true";
+  $("quota-btn").disabled = !on;
+  $("quota-box").querySelectorAll("input[name=op]").forEach((el) => {
+    el.disabled = !on;
+  });
+  if (!on) {
+    $("quotas").hidden = true;
+    $("quota-btn").setAttribute("aria-expanded", "false");
+  }
+}
+
+const GATES = ["use-quota", "use-when", "use-agent", "use-args", "use-prompt"];
+
+function setOff(boxId, on) {
+  const box = $(boxId);
+  box.dataset.off = on ? "false" : "true";
+  box.querySelectorAll("input, select, textarea").forEach((el) => {
+    el.disabled = !on;
+  });
+}
+
+function syncGates() {
+  syncQuota();
+  setOff("when-box", $("use-when").checked);
+  setOff("agent-box", $("use-agent").checked);
+  setOff("args-box", $("use-args").checked);
+  setOff("prompt-box", $("use-prompt").checked);
+  $("plan").disabled = GATES.some((id) => !$(id).checked);
+}
+
+function isClock() {
+  return document.querySelector("input[name=when]:checked")?.value === "clock";
+}
+
+function syncWhen() {
+  const clock = isClock();
+  $("form").dataset.when = clock ? "clock" : "delay";
+  $("delay-fields").hidden = clock;
+  $("clock-fields").hidden = !clock;
+  if (clock && !$("at-date").value) {
+    const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const p = (n) => String(n).padStart(2, "0");
+    $("at-date").value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    const h24 = d.getHours();
+    const h12 = h24 % 12 || 12;
+    $("at-h").value = String(h12);
+    $("at-m").value = String(d.getMinutes());
+    $("at-ap").value = h24 >= 12 ? "pm" : "am";
+  }
+}
+
+// Same edges as clockMillis in lib/schedule.mjs. Sent as fireAt so a host
+// that has not reloaded still schedules the picked wall time.
+function clientClockMs() {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec($("at-date").value.trim());
+  const hour = String($("at-h").value ?? "").trim();
+  const minute = String($("at-m").value ?? "").trim() || "0";
+  const ap = String($("at-ap").value ?? "").trim().toLowerCase();
+  if (!m || !/^\d{1,2}$/.test(hour) || !/^\d{1,2}$/.test(minute)) return null;
+  const h = Number(hour);
+  const min = Number(minute);
+  if (h < 1 || h > 12 || min > 59 || (ap !== "am" && ap !== "pm")) return null;
+  const hour24 = h === 12 ? (ap === "am" ? 0 : 12) : ap === "pm" ? h + 12 : h;
+  const y = +m[1];
+  const mo = +m[2];
+  const d = +m[3];
+  const t = new Date(y, mo - 1, d, hour24, min, 0, 0).getTime();
+  if (!Number.isFinite(t)) return null;
+  const check = new Date(t);
+  if (check.getFullYear() !== y || check.getMonth() !== mo - 1 || check.getDate() !== d) return null;
+  return t;
+}
+
+function showFire() {
+  if (isClock()) {
+    $("fire-line").textContent = "";
+    return;
+  }
+  const parts = ["h", "m", "s"].map((id) => Number($(id).value || 0));
+  if (!parts.every((n) => Number.isFinite(n) && n >= 0)) {
+    $("fire-line").textContent = "开始时刻无效";
+    return;
+  }
+  const t = Date.now() + (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
+  $("fire-line").textContent = `${new Date(t).toLocaleString()} 开始`;
+}
+
+function formBody() {
+  const use = $("use-quota").checked;
+  const gates = [];
+  if (use) {
+    for (const el of $("quotas").querySelectorAll("input:checked")) {
+      gates.push({ account: el.dataset.account, window: el.dataset.window });
+    }
+  }
+  const clock = isClock();
+  const body = {
+    agent: state.picked.agent,
+    id: state.picked.id,
+    when: clock ? "clock" : "delay",
+    waitOn: use,
+    op: document.querySelector("input[name=op]:checked")?.value || "and",
+    gates,
+    target: document.querySelector("input[name=target]:checked")?.value || "",
+    args: $("args").value,
+    prompt: $("prompt").value,
+  };
+  if (clock) {
+    body.date = $("at-date").value;
+    body.hour = $("at-h").value;
+    body.minute = $("at-m").value;
+    body.ap = $("at-ap").value;
+    const t = clientClockMs();
+    if (t != null) body.fireAt = t;
+  } else {
+    body.h = $("h").value;
+    body.m = $("m").value;
+    body.s = $("s").value;
+    const parts = [body.h, body.m, body.s].map((n) => Number(n || 0));
+    if (parts.every((n) => Number.isFinite(n) && n >= 0)) {
+      body.fireAt = Date.now() + (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
+    }
+  }
+  return body;
 }
 
 let previewTimer = 0;
@@ -126,17 +445,33 @@ function refreshPreview() {
   clearTimeout(previewTimer);
   previewTimer = setTimeout(async () => {
     if (!state.picked) return;
+    const body = formBody();
     try {
-      const view = await api("/api/preview", { method: "POST", body: JSON.stringify(formBody()) });
-      const whenAt = new Date(view.fireAt);
-      const line = view.command || view.note || "";
-      $("preview").textContent = `${whenAt.toLocaleString()} 开始。${view.note ? `${view.note} ` : ""}${line}`;
-      $("form-error").textContent = "";
+      const view = await api("/api/preview", { method: "POST", body: JSON.stringify(body) });
+      const command = view.command || "";
+      $("preview").textContent = command || view.note || "";
+      const show = Boolean($("preview").textContent);
+      $("preview").hidden = !show;
+      $("cmd-label").hidden = !show;
+      $("preview-note").textContent = command && view.note ? view.note : "";
+      $("preview-note").hidden = !$("preview-note").textContent;
+      if (view.fireAt) $("fire-line").textContent = `${new Date(view.fireAt).toLocaleString()} 开始`;
+      $("form-error").textContent = view.fireError || "";
     } catch (err) {
-      $("preview").textContent = "";
+      $("preview").hidden = true;
+      $("cmd-label").hidden = true;
+      $("preview-note").hidden = true;
       $("form-error").textContent = err.message;
     }
   }, 250);
+}
+
+function waitText(w) {
+  if (!w) return "";
+  if (typeof w === "string") return `额度 ${w.split("/")[0]}`;
+  const op = w.op === "or" ? "任一" : "全部";
+  const names = (w.gates || []).map((g) => `${String(g.account).split("/")[0]} ${g.window}`).join("、");
+  return `额度${op}：${names}`;
 }
 
 function renderJobs() {
@@ -157,9 +492,12 @@ function renderJobs() {
     const title = document.createElement("strong");
     title.textContent = `${label[job.status] || job.status} · ${job.title || job.sessionId}`;
     const meta = document.createElement("small");
-    const who = job.target ? `交给 ${job.target}` : `原会话 ${job.agent}`;
+    meta.className = "secondary";
+    const who = job.target ? `交给 ${official(job.target)}` : official(job.agent);
     const fire = job.fireAt ? new Date(job.fireAt).toLocaleString() : "";
-    meta.textContent = `${who}${job.wait ? ` · 额度 ${job.wait}` : ""} · ${fire}`;
+    const quota = waitText(job.wait);
+    const prompt = job.prompt ? ` · ${job.prompt.slice(0, 40)}` : "";
+    meta.textContent = `${who}${quota ? ` · ${quota}` : ""} · ${fire}${prompt}`;
     li.append(title, meta);
     if (job.preview || job.command) {
       const code = document.createElement("code");
@@ -183,7 +521,7 @@ function renderJobs() {
           await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, { method: "POST", body: "{}" });
           await loadJobs();
         } catch (err) {
-          $("form-error").textContent = err.message;
+          $("jobs-state").textContent = err.message;
           btn.disabled = false;
         }
       });
@@ -202,26 +540,25 @@ async function loadJobs() {
 async function loadAll() {
   $("list-state").textContent = "正在读取会话…";
   try {
-    const sessions = await api("/api/sessions?limit=300");
+    const [sessions, agents, quotas] = await Promise.all([
+      api("/api/sessions?limit=300"),
+      api("/api/agents").catch(() => ({ agents: [] })),
+      api("/api/quotas").catch((err) => ({ quotas: [], error: err.message })),
+    ]);
     state.sessions = sessions.sessions || [];
-    $("list-state").textContent = state.sessions.length ? "" : "magpie sessions 没有返回会话。";
-    renderGroups();
-    const quotas = await api("/api/quotas").catch((err) => ({ quotas: [], error: err.message }));
+    state.agents = agents.agents || [];
     state.quotas = quotas.quotas || [];
-    const select = $("quota");
-    select.replaceChildren();
-    if (!state.quotas.length) {
-      const opt = document.createElement("option");
-      opt.textContent = quotas.error || "没有读到额度";
-      opt.value = "";
-      select.append(opt);
-    } else {
-      for (const q of state.quotas) {
-        const opt = document.createElement("option");
-        opt.value = q.id;
-        opt.textContent = q.label;
-        select.append(opt);
-      }
+    state.quotaError = quotas.error || "";
+    const ranked = counts();
+    if (!ranked.some(([id]) => id === state.agent)) state.agent = ranked[0]?.[0] || "";
+    $("list-state").textContent = state.sessions.length ? "" : "magpie sessions 没有返回会话。";
+    renderAgentButton();
+    renderAgentMenu();
+    renderSessions();
+    renderQuotas();
+    if (state.picked) {
+      const still = state.sessions.find((s) => s.agent === state.picked.agent && s.id === state.picked.id);
+      if (still) pick(still);
     }
     await loadJobs();
   } catch (err) {
@@ -229,30 +566,78 @@ async function loadAll() {
   }
 }
 
-$("q").addEventListener("input", renderGroups);
+$("q").addEventListener("input", () => {
+  state.page = 1;
+  renderSessions();
+});
+$("page-size").addEventListener("change", () => {
+  state.page = 1;
+  renderSessions();
+});
+$("page-prev").addEventListener("click", () => {
+  state.page -= 1;
+  renderSessions();
+});
+$("page-next").addEventListener("click", () => {
+  state.page += 1;
+  renderSessions();
+});
 $("reload").addEventListener("click", loadAll);
-for (const id of ["h", "m", "s", "at", "args", "quota"]) {
-  $(id).addEventListener("input", refreshPreview);
-  $(id).addEventListener("change", refreshPreview);
-}
-$("use-quota").addEventListener("change", () => {
-  $("quota").disabled = !$("use-quota").checked;
+$("agent-btn").addEventListener("click", () => {
+  if ($("agent-list").hidden) openMenu();
+  else closeMenu();
+});
+$("agent-btn").addEventListener("keydown", (ev) => {
+  if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+    ev.preventDefault();
+    openMenu();
+  } else if (ev.key === "Escape") {
+    closeMenu();
+  }
+});
+document.addEventListener("click", (ev) => {
+  if (!$("picker").contains(ev.target)) closeMenu();
+  if (!$("quota-picker").contains(ev.target)) {
+    $("quotas").hidden = true;
+    $("quota-btn").setAttribute("aria-expanded", "false");
+  }
+});
+$("quota-btn").addEventListener("click", () => {
+  if ($("quota-btn").disabled) return;
+  const open = $("quotas").hidden;
+  $("quotas").hidden = !open;
+  $("quota-btn").setAttribute("aria-expanded", open ? "true" : "false");
+});
+$("form").addEventListener("input", () => {
+  showFire();
+  refreshPreview();
+});
+$("form").addEventListener("change", (ev) => {
+  if (String(ev.target?.id || "").startsWith("use-")) syncGates();
+  if (ev.target?.name === "when") syncWhen();
+  showFire();
   refreshPreview();
 });
 $("form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (GATES.some((id) => !$(id).checked)) return;
   const btn = $("plan");
   btn.disabled = true;
   $("form-error").textContent = "";
   try {
-    await api("/api/jobs", { method: "POST", body: JSON.stringify(formBody()) });
+    const body = formBody();
+    if (body.when === "clock" && body.fireAt == null) throw new Error("指定时间无效");
+    await api("/api/jobs", { method: "POST", body: JSON.stringify(body) });
     await loadJobs();
   } catch (err) {
     $("form-error").textContent = err.message;
   } finally {
-    btn.disabled = false;
+    syncGates();
   }
 });
 
+syncWhen();
+showFire();
+syncGates();
 loadAll();
 setInterval(() => loadJobs().catch(() => {}), 3000);

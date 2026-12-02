@@ -9,61 +9,122 @@
 <body>
   <header class="bar">
     <h1>计划恢复</h1>
-    <p>先等到较晚的时刻，再等额度，然后打开终端。</p>
-    <button type="button" id="reload">重新读取</button>
+    <p>先到开始时刻，再等额度，然后打开终端。</p>
+    <button type="button" id="reload" class="ghost">重新读取</button>
   </header>
   <div class="split">
     <aside>
-      <label class="search">
+      <div class="picker" id="picker">
+        <button type="button" id="agent-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="agent-list">
+          <span id="agent-btn-body">选择智能体</span>
+        </button>
+        <div id="agent-list" class="menu" role="listbox" aria-label="智能体" hidden></div>
+      </div>
+      <label class="field">
         <span>按标题搜索</span>
         <input id="q" type="search" autocomplete="off" placeholder="输入标题里的词">
       </label>
-      <p id="list-state" role="status">正在读取会话…</p>
-      <div id="groups"></div>
+      <div class="list-bar">
+        <p id="list-state" role="status">正在读取会话…</p>
+        <label class="page-size">每页
+          <select id="page-size" aria-label="每页条数">
+            <option value="10" selected>10</option>
+            <option value="20">20</option>
+            <option value="50">50</option>
+          </select>
+        </label>
+      </div>
+      <div id="sessions"></div>
+      <div class="pager">
+        <button type="button" id="page-prev" class="ghost">上一页</button>
+        <span id="page-no" class="secondary"></span>
+        <button type="button" id="page-next" class="ghost">下一页</button>
+      </div>
     </aside>
     <main>
       <section id="empty" class="panel">
         <h2>还没选会话</h2>
-        <p>在左侧点一条。这里只排计划，不放继续按钮。</p>
+        <p class="secondary">在左侧点一条。这里只排计划，不放继续按钮。</p>
       </section>
       <form id="form" class="panel" hidden>
-        <h2 id="picked-title"></h2>
-        <p id="picked-meta"></p>
-        <fieldset>
-          <legend>等待额度</legend>
-          <label class="check"><input id="use-quota" type="checkbox"> 先等这个额度恢复</label>
-          <label>额度
-            <select id="quota" disabled></select>
-          </label>
-        </fieldset>
-        <fieldset>
-          <legend>倒计时</legend>
-          <div class="times">
-            <label>时 <input id="h" inputmode="numeric" value="0"></label>
-            <label>分 <input id="m" inputmode="numeric" value="0"></label>
-            <label>秒 <input id="s" inputmode="numeric" value="0"></label>
+        <header class="picked">
+          <h2 class="picked-head"><span id="picked-icon"></span><span id="picked-title"></span></h2>
+          <p id="picked-name" class="secondary"></p>
+          <p id="picked-dir"></p>
+        </header>
+        <hr>
+        <section class="block">
+          <h2><label class="check head"><input id="use-quota" type="checkbox"> 等待额度</label></h2>
+          <div id="quota-box" data-off="true">
+            <div class="op" role="radiogroup" aria-label="额度条件">
+              <label class="check"><input type="radio" name="op" value="and" checked disabled> 全部恢复（AND）</label>
+              <label class="check"><input type="radio" name="op" value="or" disabled> 任一恢复（OR）</label>
+            </div>
+            <div class="picker" id="quota-picker">
+              <button type="button" id="quota-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="quotas" disabled>选择订阅</button>
+              <div id="quotas" class="menu" role="listbox" aria-multiselectable="true" aria-label="订阅" hidden></div>
+            </div>
           </div>
-        </fieldset>
-        <fieldset>
-          <legend>指定时刻</legend>
-          <label>本机时间到达这时才开始
-            <input id="at" type="datetime-local">
-          </label>
-        </fieldset>
-        <fieldset>
-          <legend>交给哪个智能体</legend>
-          <div id="agents"></div>
-        </fieldset>
-        <fieldset>
-          <legend>本次附加参数</legend>
-          <label>按这个智能体的恢复命令插入，空格分开
-            <input id="args" type="text" autocomplete="off" spellcheck="false">
-          </label>
-          <p id="args-hint" class="hint"></p>
-        </fieldset>
-        <p id="preview" class="preview" role="status"></p>
+        </section>
+        <hr>
+        <section class="block">
+          <h2><label class="check head"><input id="use-when" type="checkbox"> 开始时刻</label></h2>
+          <div id="when-box" data-off="true">
+            <div class="op" role="radiogroup" aria-label="怎么定开始时刻">
+              <label class="check"><input type="radio" name="when" value="delay" checked disabled> 倒计时</label>
+              <label class="check"><input type="radio" name="when" value="clock" disabled> 指定时刻</label>
+            </div>
+            <div id="delay-fields" class="times">
+              <label class="unit"><input id="h" inputmode="numeric" value="0" aria-label="时" disabled><span>时</span></label>
+              <label class="unit"><input id="m" inputmode="numeric" value="0" aria-label="分" disabled><span>分</span></label>
+              <label class="unit"><input id="s" inputmode="numeric" value="0" aria-label="秒" disabled><span>秒</span></label>
+            </div>
+            <div id="clock-fields" class="times" hidden>
+              <label class="unit"><input id="at-date" type="date" aria-label="日期" disabled></label>
+              <label class="unit"><input id="at-h" inputmode="numeric" value="12" aria-label="时" disabled><span>时</span></label>
+              <label class="unit"><input id="at-m" inputmode="numeric" value="0" aria-label="分" disabled><span>分</span></label>
+              <label class="unit">
+                <select id="at-ap" aria-label="上午或下午" disabled>
+                  <option value="am">AM</option>
+                  <option value="pm">PM</option>
+                </select>
+              </label>
+            </div>
+            <p id="fire-line" class="secondary" role="status"></p>
+          </div>
+        </section>
+        <hr>
+        <section class="block">
+          <h2><label class="check head"><input id="use-agent" type="checkbox"> 交给哪个智能体</label></h2>
+          <div id="agent-box" data-off="true">
+            <div id="agents"></div>
+            <p class="secondary"><span class="live" aria-hidden="true"></span>是原会话使用的智能体。选它会恢复原会话。选其他智能体，会从此会话新建一个由它接管的会话。</p>
+          </div>
+        </section>
+        <hr>
+        <section class="block">
+          <h2><label class="check head"><input id="use-args" type="checkbox"> 本次附加参数</label></h2>
+          <div id="args-box" data-off="true">
+            <label class="field">按这个智能体的恢复命令插入，空格分开
+              <input id="args" type="text" autocomplete="off" spellcheck="false" disabled>
+            </label>
+            <p id="args-hint" class="secondary"></p>
+          </div>
+        </section>
+        <hr>
+        <section class="block">
+          <h2><label class="check head"><input id="use-prompt" type="checkbox"> 本次问题</label></h2>
+          <div id="prompt-box" data-off="true">
+            <label class="field">启动后当作第一条消息。留空则只恢复会话。
+              <textarea id="prompt" rows="1" maxlength="4000" placeholder="打开后要问的那一句" disabled></textarea>
+            </label>
+          </div>
+        </section>
+        <p id="cmd-label" class="secondary" hidden>将执行</p>
+        <pre id="preview" class="preview" hidden></pre>
+        <p id="preview-note" class="secondary" hidden></p>
         <p id="form-error" class="error" role="alert"></p>
-        <button type="submit" id="plan">排入计划</button>
+        <button type="submit" id="plan" disabled>排入计划</button>
       </form>
       <section class="panel">
         <h2>计划</h2>
@@ -72,6 +133,7 @@
       </section>
     </main>
   </div>
+  <script>globalThis.__SR_TOKEN="__SR_TOKEN_VALUE__";</script>
   <script src="/app.js" type="module"></script>
 </body>
 </html>

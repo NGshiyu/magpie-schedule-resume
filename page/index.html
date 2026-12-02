@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>计划恢复</title>
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    display: grid; place-items: center;
+    font: 14px/1.5 var(--magpie-font, ui-sans-serif, system-ui, sans-serif);
+    background: var(--magpie-bg, Canvas); color: var(--magpie-fg, CanvasText);
+  }
+  .box { text-align: center; max-width: 36rem; padding: 1rem; }
+  .box b { display: block; margin-bottom: 0.25rem; }
+  button { font: inherit; min-height: 44px; padding: 0 14px; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <div class="box">
+    <b>计划恢复</b>
+    <span id="said">正在打开本机计划页…</span>
+  </div>
+  <script src="_magpie/bridge.js"></script>
+  <script src="boot.js"></script>
+</body>
+</html>

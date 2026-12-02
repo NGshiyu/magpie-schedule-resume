@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>计划恢复</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="bar">
+    <h1>计划恢复</h1>
+    <p>先等到较晚的时刻，再等额度，然后打开终端。</p>
+    <button type="button" id="reload">重新读取</button>
+  </header>
+  <div class="split">
+    <aside>
+      <label class="search">
+        <span>按标题搜索</span>
+        <input id="q" type="search" autocomplete="off" placeholder="输入标题里的词">
+      </label>
+      <p id="list-state" role="status">正在读取会话…</p>
+      <div id="groups"></div>
+    </aside>
+    <main>
+      <section id="empty" class="panel">
+        <h2>还没选会话</h2>
+        <p>在左侧点一条。这里只排计划，不放继续按钮。</p>
+      </section>
+      <form id="form" class="panel" hidden>
+        <h2 id="picked-title"></h2>
+        <p id="picked-meta"></p>
+        <fieldset>
+          <legend>等待额度</legend>
+          <label class="check"><input id="use-quota" type="checkbox"> 先等这个额度恢复</label>
+          <label>额度
+            <select id="quota" disabled></select>
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>倒计时</legend>
+          <div class="times">
+            <label>时 <input id="h" inputmode="numeric" value="0"></label>
+            <label>分 <input id="m" inputmode="numeric" value="0"></label>
+            <label>秒 <input id="s" inputmode="numeric" value="0"></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>指定时刻</legend>
+          <label>本机时间到达这时才开始
+            <input id="at" type="datetime-local">
+          </label>
+        </fieldset>
+        <fieldset>
+          <legend>交给哪个智能体</legend>
+          <div id="agents"></div>
+        </fieldset>
+        <fieldset>
+          <legend>本次附加参数</legend>
+          <label>按这个智能体的恢复命令插入，空格分开
+            <input id="args" type="text" autocomplete="off" spellcheck="false">
+          </label>
+          <p id="args-hint" class="hint"></p>
+        </fieldset>
+        <p id="preview" class="preview" role="status"></p>
+        <p id="form-error" class="error" role="alert"></p>
+        <button type="submit" id="plan">排入计划</button>
+      </form>
+      <section class="panel">
+        <h2>计划</h2>
+        <p id="jobs-state" role="status">还没有计划。</p>
+        <ul id="jobs"></ul>
+      </section>
+    </main>
+  </div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

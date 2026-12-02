@@ -168,12 +168,11 @@ input[type="checkbox"], input[type="radio"] {
 
 .live {
   display: inline-block;
-  width: 8px;
-  height: 8px;
+  width: 18px;
+  height: 18px;
   margin-right: 6px;
-  vertical-align: 1px;
-  border-radius: 50%;
-  background: #30d158;
+  vertical-align: -4px;
+  background: url("/session-origin.svg") center / contain no-repeat;
 }
 
 .agent-pick .live { flex: none; margin-right: 0; }
@@ -423,13 +422,23 @@ hr {
 .error { color: var(--red); min-height: 1.2em; }
 
 .plans {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border-inline-start: 1px solid var(--line);
   padding-inline-start: 16px;
 }
 
+.plans > :not(#jobs) { flex: none; }
 .plans h2 { margin-top: 0; }
+.plans .list-bar { flex-wrap: wrap; }
+.plans select { min-height: 44px; }
 
-#jobs { list-style: none; padding: 0; margin: 8px 0 0; }
+/* Keep paging visible while long commands scroll inside the plan list. */
+#jobs { list-style: none; padding: 2px; margin: 8px 0 0; flex: 1; min-height: 0; overflow: auto; }
+
+/* Separate the command from plan metadata without moving it outside the plan. */
+.job-command { display: block; border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 
 .job {
   display: grid;
@@ -441,13 +450,15 @@ hr {
 }
 
 .job-open { margin: 0; }
+.job-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.job-title img { width: 18px; height: 18px; }
 
 .quota-name { font-weight: 600; margin: 12px 0 0; }
 
 @media (max-width: 950px) {
   body { height: auto; min-height: 100dvh; overflow: visible; }
   .split { grid-template-columns: 1fr; }
-  .plans { border-inline-start: 0; padding-inline-start: 2px; }
+  .plans { height: 36rem; border-inline-start: 0; padding-inline-start: 2px; }
   .times { flex-wrap: wrap; }
 }
 

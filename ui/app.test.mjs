@@ -7,13 +7,20 @@ import { argsHelp, clockMillis, delaySeconds } from "../lib/schedule.mjs";
 function page() {
   const elements = new Map();
   const formHandlers = new Map();
+  const makeElement = () => ({
+    value: "", textContent: "", hidden: false, dataset: {}, children: [], handlers: {},
+    addEventListener(type, handler) { this.handlers[type] = handler; },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    setAttribute() {}, focus() {}, querySelectorAll: () => [],
+  });
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
-      value: "", textContent: "", hidden: false, dataset: {},
+      ...makeElement(),
       addEventListener(type, handler) {
+        this.handlers[type] = handler;
         if (id === "form") formHandlers.set(type, handler);
       },
-      querySelectorAll: () => [],
     });
     return elements.get(id);
   };
@@ -27,7 +34,9 @@ function page() {
   let timerId = 0;
   const context = vm.createContext({
     argsHelp, clockMillis, delaySeconds, URLSearchParams, URL, location: { search: "" },
+    window: { confirm: () => true },
     document: {
+      createElement: makeElement,
       getElementById: element, addEventListener() {},
       querySelector(selector) {
         const name = /name=(\w+)/.exec(selector)?.[1];
@@ -40,7 +49,7 @@ function page() {
     clearTimeout(id) { timers.delete(id); },
     fetch(path, options) {
       return new Promise((resolve, reject) => requests.push({
-        path, body: JSON.parse(options.body), reject,
+        path, method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined, reject,
         resolve: (body) => resolve({ ok: true, json: async () => body }),
       }));
     },
@@ -67,6 +76,63 @@ function page() {
     },
   };
 }
+
+test("plans filter and paginate with commands inside their main button", () => {
+  const p = page();
+  p.evaluate(`state.jobs = Array.from({ length: 23 }, (_, i) => ({
+    id: String(i), title: 'Plan ' + i, agent: 'claude', status: i < 12 ? 'done' : 'scheduled',
+    preview: 'claude --resume ' + i
+  })); renderJobs();`);
+  assert.equal(p.element("jobs").children.length, 10);
+  assert.equal(p.element("jobs-page").textContent, "1/3");
+  const first = p.element("jobs").children[0].children[0];
+  assert.equal(first.children[0].children[0].src, "/status-done.svg");
+  assert.equal(first.children[0].children[0].alt, "");
+  assert.equal(first.children[2].textContent, "计划命令：claude --resume 0");
+  p.element("jobs-next").handlers.click();
+  p.element("jobs-next").handlers.click();
+  assert.equal(p.element("jobs").children.length, 3);
+  p.element("jobs-filter").value = "pending";
+  p.element("jobs-filter").handlers.change();
+  assert.equal(p.element("jobs-page").textContent, "1/2");
+  assert.equal(p.element("jobs").children[0].children[0].children[0].children[0].src, "/status-clock.svg");
+  p.element("jobs-next").handlers.click();
+  p.evaluate("state.jobs.pop(); renderJobs();");
+  assert.equal(p.element("jobs-page").textContent, "1/1");
+  p.element("jobs-filter").value = "done";
+  p.element("jobs-filter").handlers.change();
+  assert.equal(p.element("jobs-state").textContent, "12 条计划");
+  p.element("jobs-page-size").value = "20";
+  p.element("jobs-page-size").handlers.change();
+  assert.equal(p.element("jobs").children.length, 12);
+  p.evaluate("state.jobs = []; renderJobs();");
+  assert.equal(p.element("jobs").children.length, 0);
+  assert.equal(p.element("jobs-next").disabled, true);
+});
+
+test("plan deletion handles cancellation, failure and success", async () => {
+  const p = page();
+  p.evaluate("state.jobs = [{ id: 'one', status: 'done', title: 'One' }]; renderJobs();");
+  const remove = p.element("jobs").children[0].children.at(-1);
+  p.evaluate("window.confirm = () => false;");
+  await remove.handlers.click();
+  assert.equal(p.requests.length, 0);
+  p.evaluate("window.confirm = () => true;");
+  const failed = remove.handlers.click();
+  assert.equal(p.requests[0].method, "DELETE");
+  p.requests[0].reject(new Error("disk unavailable"));
+  await failed;
+  assert.match(p.element("jobs-state").textContent, /删除失败/);
+  assert.equal(p.element("jobs").children.length, 1);
+  const success = remove.handlers.click();
+  p.requests[1].resolve({});
+  // Let deletion finish and its list refresh start.
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(p.requests[2].path, "/api/jobs");
+  p.requests[2].resolve({ jobs: [] });
+  await success;
+  assert.equal(p.element("jobs").children.length, 0);
+});
 
 test("target changes update help and placeholder without replacing entered args", () => {
   const p = page();

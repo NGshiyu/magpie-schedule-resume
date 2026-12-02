@@ -15,6 +15,7 @@ const state = {
   agent: "",
   quotaError: "",
   page: 1,
+  jobsPage: 1,
 };
 
 const params = new URLSearchParams(location.search);
@@ -255,7 +256,7 @@ function pick(s, job = null, missing = false) {
     }
     const name = document.createElement("span");
     name.className = "agent-name";
-    name.textContent = `${official(c.agent)}${c.unavailable ? "（不可接管）" : ""}`;
+    name.textContent = `${official(c.agent)}${!c.value ? "（原会话）" : ""}${c.unavailable ? "（不可接管）" : ""}`;
     label.append(input, iconEl(c.agent, false), name);
     agents.append(label);
   }
@@ -577,7 +578,16 @@ function markJob() {
 function renderJobs() {
   const list = $("jobs");
   list.replaceChildren();
-  $("jobs-state").textContent = state.jobs.length ? `${state.jobs.length} 条计划` : "还没有计划。";
+  const filter = $("jobs-filter").value;
+  const jobs = state.jobs.filter((job) => filter === "done" ? job.status === "done"
+    : filter === "pending" ? job.status !== "done" : true);
+  const size = Number($("jobs-page-size").value) || 10;
+  const pages = Math.max(1, Math.ceil(jobs.length / size));
+  state.jobsPage = Math.max(1, Math.min(state.jobsPage, pages));
+  $("jobs-state").textContent = jobs.length ? `${jobs.length} 条计划` : "没有符合条件的计划。";
+  $("jobs-page").textContent = `${state.jobsPage}/${pages}`;
+  $("jobs-prev").disabled = state.jobsPage === 1;
+  $("jobs-next").disabled = state.jobsPage === pages;
   const label = {
     scheduled: "等待时刻",
     "waiting-quota": "等待额度",
@@ -586,11 +596,17 @@ function renderJobs() {
     failed: "失败",
     cancelled: "已取消",
   };
-  for (const job of state.jobs) {
+  for (const job of jobs.slice((state.jobsPage - 1) * size, state.jobsPage * size)) {
     const li = document.createElement("li");
     li.className = "job";
     const title = document.createElement("strong");
-    title.textContent = `${label[job.status] || job.status} · ${job.title || job.sessionId}`;
+    title.className = "job-title";
+    const statusIcon = document.createElement("img");
+    statusIcon.src = job.status === "done" ? "/status-done.svg" : "/status-clock.svg";
+    statusIcon.alt = "";
+    const titleText = document.createElement("span");
+    titleText.textContent = `${label[job.status] || job.status} · ${job.title || job.sessionId}`;
+    title.append(statusIcon, titleText);
     const meta = document.createElement("small");
     meta.className = "secondary";
     const who = job.target ? `交给 ${official(job.target)}` : official(job.agent);
@@ -607,8 +623,9 @@ function renderJobs() {
     li.append(open);
     if (job.preview || job.command) {
       const code = document.createElement("code");
-      code.textContent = job.command || job.preview;
-      li.append(code);
+      code.className = "job-command";
+      code.textContent = `计划命令：${job.command || job.preview}`;
+      open.append(code);
     }
     if (job.error) {
       const err = document.createElement("span");
@@ -633,6 +650,27 @@ function renderJobs() {
       });
       li.append(btn);
     }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost";
+    remove.textContent = "删除这条";
+    remove.addEventListener("click", async () => {
+      if (!window.confirm("删除此计划？未执行的计划将停止等待；已启动的 Agent 不会停止。此操作不可撤销。")) return;
+      remove.disabled = true;
+      try {
+        await api(`/api/jobs/${encodeURIComponent(job.id)}`, { method: "DELETE" });
+        ++jobsRevision;
+        state.jobs = state.jobs.filter((item) => item.id !== job.id);
+        if (state.job?.id === job.id) clearPick();
+        renderJobs();
+        $("jobs-filter").focus();
+        await loadJobs();
+      } catch (err) {
+        $("jobs-state").textContent = `删除失败：${err.message}`;
+        remove.disabled = false;
+      }
+    });
+    li.append(remove);
     list.append(li);
   }
   markJob();
@@ -650,6 +688,7 @@ async function loadJobs() {
       renderJobs();
     }
     const current = state.job && jobs.find((j) => j.id === state.job.id);
+    if (state.job && !current) clearPick();
     if (current && current.status !== state.job.status) {
       if (!canEdit(current)) {
         pick(state.picked, current, state.sessionMissing);
@@ -709,6 +748,20 @@ $("page-next").addEventListener("click", () => {
   state.page += 1;
   renderSessions();
 });
+for (const id of ["jobs-filter", "jobs-page-size"]) {
+  $(id).addEventListener("change", () => {
+    state.jobsPage = 1;
+    renderJobs();
+    $("jobs").scrollTop = 0;
+  });
+}
+for (const [id, delta] of [["jobs-prev", -1], ["jobs-next", 1]]) {
+  $(id).addEventListener("click", () => {
+    state.jobsPage += delta;
+    renderJobs();
+    $("jobs").scrollTop = 0;
+  });
+}
 $("reload").addEventListener("click", () => { loadAll(); loadJobs(); });
 $("exit-edit").addEventListener("click", () => {
   if (state.sessionMissing) clearPick();

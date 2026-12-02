@@ -129,8 +129,26 @@
     </main>
     <aside class="panel plans" aria-labelledby="plans-title">
       <h2 id="plans-title">已有计划</h2>
-      <p id="jobs-state" role="status">正在读取计划…</p>
+      <label class="field">筛选计划
+        <select id="jobs-filter">
+          <option value="all">全部</option>
+          <option value="pending">未执行</option>
+          <option value="done">已执行</option>
+        </select>
+      </label>
+      <div class="list-bar">
+        <p id="jobs-state" role="status">正在读取计划…</p>
+        <label class="page-size">每页
+          <select id="jobs-page-size"><option value="10">10</option><option value="20">20</option><option value="50">50</option></select>
+        </label>
+      </div>
+      <p class="secondary">已执行仅表示已发出启动命令，不代表任务完成。</p>
       <ul id="jobs"></ul>
+      <div class="pager">
+        <button type="button" id="jobs-prev" class="ghost">上一页</button>
+        <span id="jobs-page" class="secondary" role="status"></span>
+        <button type="button" id="jobs-next" class="ghost">下一页</button>
+      </div>
     </aside>
   </div>
   <script>globalThis.__SR_TOKEN="__SR_TOKEN_VALUE__";</script>

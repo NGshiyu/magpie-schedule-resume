@@ -9,7 +9,7 @@
 <body>
   <header class="bar">
     <h1>计划恢复</h1>
-    <p>先到开始时刻，再等额度，然后打开终端。</p>
+    <p>至少勾定时或额度。都勾则先到点，再等额度。</p>
     <button type="button" id="reload" class="ghost">重新读取</button>
   </header>
   <div class="split">
@@ -68,18 +68,19 @@
         </section>
         <hr>
         <section class="block">
-          <h2><label class="check head"><input id="use-when" type="checkbox"> 开始时刻</label></h2>
+          <h2><label class="check head"><input id="use-when" type="checkbox"> 定时执行</label></h2>
           <div id="when-box" data-off="true">
-            <div class="op" role="radiogroup" aria-label="怎么定开始时刻">
+            <div class="op" role="radiogroup" aria-label="怎么定执行时刻">
               <label class="check"><input type="radio" name="when" value="delay" checked disabled> 倒计时</label>
               <label class="check"><input type="radio" name="when" value="clock" disabled> 指定时刻</label>
             </div>
+            <div class="times-slot">
             <div id="delay-fields" class="times">
-              <label class="unit"><input id="h" inputmode="numeric" value="0" aria-label="时" disabled><span>时</span></label>
-              <label class="unit"><input id="m" inputmode="numeric" value="0" aria-label="分" disabled><span>分</span></label>
-              <label class="unit"><input id="s" inputmode="numeric" value="0" aria-label="秒" disabled><span>秒</span></label>
+              <label class="unit"><span class="spin"><button type="button" class="step" data-for="h" data-dir="-1" aria-label="减少时" disabled>−</button><input id="h" inputmode="numeric" value="2" aria-label="时" disabled><button type="button" class="step" data-for="h" data-dir="1" aria-label="增加时" disabled>＋</button></span><span>时</span></label>
+              <label class="unit"><span class="spin"><button type="button" class="step" data-for="m" data-dir="-1" aria-label="减少分" disabled>−</button><input id="m" inputmode="numeric" value="0" aria-label="分" disabled><button type="button" class="step" data-for="m" data-dir="1" aria-label="增加分" disabled>＋</button></span><span>分</span></label>
+              <label class="unit"><span class="spin"><button type="button" class="step" data-for="s" data-dir="-1" aria-label="减少秒" disabled>−</button><input id="s" inputmode="numeric" value="0" aria-label="秒" disabled><button type="button" class="step" data-for="s" data-dir="1" aria-label="增加秒" disabled>＋</button></span><span>秒</span></label>
             </div>
-            <div id="clock-fields" class="times" hidden>
+            <div id="clock-fields" class="times">
               <label class="unit"><input id="at-date" type="date" aria-label="日期" disabled></label>
               <label class="unit"><input id="at-h" inputmode="numeric" value="12" aria-label="时" disabled><span>时</span></label>
               <label class="unit"><input id="at-m" inputmode="numeric" value="0" aria-label="分" disabled><span>分</span></label>
@@ -90,35 +91,30 @@
                 </select>
               </label>
             </div>
+            </div>
             <p id="fire-line" class="secondary" role="status"></p>
           </div>
         </section>
         <hr>
         <section class="block">
-          <h2><label class="check head"><input id="use-agent" type="checkbox"> 交给哪个智能体</label></h2>
-          <div id="agent-box" data-off="true">
-            <div id="agents"></div>
-            <p class="secondary"><span class="live" aria-hidden="true"></span>是原会话使用的智能体。选它会恢复原会话。选其他智能体，会从此会话新建一个由它接管的会话。</p>
-          </div>
+          <h2>交给哪个智能体</h2>
+          <div id="agents"></div>
+          <p class="secondary"><span class="live" aria-hidden="true"></span>是原会话使用的智能体。选它会恢复原会话。选其他智能体，会从此会话新建一个由它接管的会话。</p>
         </section>
         <hr>
         <section class="block">
-          <h2><label class="check head"><input id="use-args" type="checkbox"> 本次附加参数</label></h2>
-          <div id="args-box" data-off="true">
-            <label class="field">按这个智能体的恢复命令插入，空格分开
-              <input id="args" type="text" autocomplete="off" spellcheck="false" disabled>
-            </label>
-            <p id="args-hint" class="secondary"></p>
-          </div>
+          <h2>本次附加参数</h2>
+          <label class="field">按这个智能体的恢复命令插入，空格分开
+            <input id="args" type="text" autocomplete="off" spellcheck="false">
+          </label>
+          <p id="args-hint" class="secondary"></p>
         </section>
         <hr>
         <section class="block">
-          <h2><label class="check head"><input id="use-prompt" type="checkbox"> 本次问题</label></h2>
-          <div id="prompt-box" data-off="true">
-            <label class="field">启动后当作第一条消息。留空则只恢复会话。
-              <textarea id="prompt" rows="1" maxlength="4000" placeholder="打开后要问的那一句" disabled></textarea>
-            </label>
-          </div>
+          <h2>本次问题</h2>
+          <label class="field">启动后当作第一条消息。留空则只恢复会话。
+            <textarea id="prompt" rows="1" maxlength="4000" placeholder="打开后要问的那一句"></textarea>
+          </label>
         </section>
         <p id="cmd-label" class="secondary" hidden>将执行</p>
         <pre id="preview" class="preview" hidden></pre>

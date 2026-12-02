@@ -25,8 +25,15 @@ async function api(path, opts) {
     },
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-  return body;
+  if (res.ok) return body;
+  // 口令在进程启动时签发。开着的旧页面拿不到新口令，只重载一次。
+  const here = new URL(location.href);
+  if (res.status === 403 && body.error === "口令不对" && here.searchParams.get("sr") !== "1") {
+    here.searchParams.set("sr", "1");
+    location.replace(here);
+    return new Promise(() => {});
+  }
+  throw new Error(body.error || `HTTP ${res.status}`);
 }
 
 function catalog(id) {
@@ -325,34 +332,42 @@ function syncQuota() {
   }
 }
 
-const GATES = ["use-quota", "use-when", "use-agent", "use-args", "use-prompt"];
-
 function setOff(boxId, on) {
   const box = $(boxId);
   box.dataset.off = on ? "false" : "true";
-  box.querySelectorAll("input, select, textarea").forEach((el) => {
+  box.querySelectorAll("input, select, textarea, button").forEach((el) => {
     el.disabled = !on;
   });
 }
 
 function syncGates() {
   syncQuota();
-  setOff("when-box", $("use-when").checked);
-  setOff("agent-box", $("use-agent").checked);
-  setOff("args-box", $("use-args").checked);
-  setOff("prompt-box", $("use-prompt").checked);
-  $("plan").disabled = GATES.some((id) => !$(id).checked);
+  const timed = $("use-when").checked;
+  setOff("when-box", timed);
+  $("plan").disabled = !timed && !$("use-quota").checked;
 }
 
 function isClock() {
   return document.querySelector("input[name=when]:checked")?.value === "clock";
 }
 
+const SPIN = { h: 24, m: 60, s: 60 };
+
+function clampSpin(id) {
+  const el = $(id);
+  const raw = String(el.value ?? "").trim();
+  let n = raw === "" ? 0 : Number(raw);
+  if (!Number.isInteger(n)) n = Math.trunc(n);
+  if (!Number.isFinite(n) || n < 0) n = 0;
+  if (n > SPIN[id]) n = SPIN[id];
+  el.value = String(n);
+}
+
 function syncWhen() {
   const clock = isClock();
   $("form").dataset.when = clock ? "clock" : "delay";
-  $("delay-fields").hidden = clock;
-  $("clock-fields").hidden = !clock;
+  $("delay-fields").inert = clock;
+  $("clock-fields").inert = !clock;
   if (clock && !$("at-date").value) {
     const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
     const p = (n) => String(n).padStart(2, "0");
@@ -388,13 +403,18 @@ function clientClockMs() {
 }
 
 function showFire() {
+  if (!$("use-when").checked) {
+    $("fire-line").textContent = " ";
+    return;
+  }
   if (isClock()) {
-    $("fire-line").textContent = "";
+    const t = clientClockMs();
+    $("fire-line").textContent = t == null ? "定时无效" : `${new Date(t).toLocaleString()} 开始`;
     return;
   }
   const parts = ["h", "m", "s"].map((id) => Number($(id).value || 0));
   if (!parts.every((n) => Number.isFinite(n) && n >= 0)) {
-    $("fire-line").textContent = "开始时刻无效";
+    $("fire-line").textContent = "定时无效";
     return;
   }
   const t = Date.now() + (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
@@ -409,11 +429,12 @@ function formBody() {
       gates.push({ account: el.dataset.account, window: el.dataset.window });
     }
   }
-  const clock = isClock();
+  const timed = $("use-when").checked;
+  const clock = timed && isClock();
   const body = {
     agent: state.picked.agent,
     id: state.picked.id,
-    when: clock ? "clock" : "delay",
+    when: "delay",
     waitOn: use,
     op: document.querySelector("input[name=op]:checked")?.value || "and",
     gates,
@@ -421,7 +442,13 @@ function formBody() {
     args: $("args").value,
     prompt: $("prompt").value,
   };
-  if (clock) {
+  if (!timed) {
+    body.h = "0";
+    body.m = "0";
+    body.s = "0";
+    body.fireAt = Date.now();
+  } else if (clock) {
+    body.when = "clock";
     body.date = $("at-date").value;
     body.hour = $("at-h").value;
     body.minute = $("at-m").value;
@@ -429,6 +456,7 @@ function formBody() {
     const t = clientClockMs();
     if (t != null) body.fireAt = t;
   } else {
+    for (const id of ["h", "m", "s"]) clampSpin(id);
     body.h = $("h").value;
     body.m = $("m").value;
     body.s = $("s").value;
@@ -455,13 +483,12 @@ function refreshPreview() {
       $("cmd-label").hidden = !show;
       $("preview-note").textContent = command && view.note ? view.note : "";
       $("preview-note").hidden = !$("preview-note").textContent;
-      if (view.fireAt) $("fire-line").textContent = `${new Date(view.fireAt).toLocaleString()} 开始`;
-      $("form-error").textContent = view.fireError || "";
+      $("form-error").textContent = view.fireError || " ";
     } catch (err) {
       $("preview").hidden = true;
       $("cmd-label").hidden = true;
       $("preview-note").hidden = true;
-      $("form-error").textContent = err.message;
+      $("form-error").textContent = err.message || " ";
     }
   }, 250);
 }
@@ -612,7 +639,18 @@ $("form").addEventListener("input", () => {
   showFire();
   refreshPreview();
 });
+$("delay-fields").addEventListener("click", (ev) => {
+  const btn = ev.target.closest("button.step");
+  if (!btn || btn.disabled) return;
+  const id = btn.dataset.for;
+  let n = Number($(id).value);
+  if (!Number.isFinite(n)) n = 0;
+  n = Math.min(SPIN[id], Math.max(0, n + Number(btn.dataset.dir)));
+  $(id).value = String(n);
+  $(id).dispatchEvent(new Event("input", { bubbles: true }));
+});
 $("form").addEventListener("change", (ev) => {
+  if (SPIN[ev.target?.id]) clampSpin(ev.target.id);
   if (String(ev.target?.id || "").startsWith("use-")) syncGates();
   if (ev.target?.name === "when") syncWhen();
   showFire();
@@ -620,7 +658,7 @@ $("form").addEventListener("change", (ev) => {
 });
 $("form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  if (GATES.some((id) => !$(id).checked)) return;
+  if (!$("use-when").checked && !$("use-quota").checked) return;
   const btn = $("plan");
   btn.disabled = true;
   $("form-error").textContent = "";

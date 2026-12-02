@@ -14,6 +14,9 @@
   --red: var(--magpie-red, #d70015);
 }
 
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
 * { box-sizing: border-box; }
 
 html, body { margin: 0; height: 100%; background: transparent; color: var(--fg); }
@@ -52,8 +55,8 @@ h2 { font-size: 15px; font-weight: 600; margin: 12px 0 8px; }
 
 .split {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 4fr);
-  column-gap: 28px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2.5fr) minmax(0, 1fr);
+  gap: 20px;
   flex: 1;
   min-height: 0;
   padding: 0 16px 16px;
@@ -112,20 +115,15 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.spin { display: inline-flex; align-items: center; gap: 4px; }
-.step {
-  width: 44px;
+#config { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+
+#delay-fields input {
   min-height: 44px;
-  padding: 0;
-  border: 1px solid color-mix(in srgb, CanvasText 28%, transparent);
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  line-height: 1;
-  cursor: pointer;
+  appearance: auto;
 }
-.step:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Keep the native increment arrows visible without hover. */
+#delay-fields input::-webkit-inner-spin-button { opacity: 1; }
 
 input[type="checkbox"], input[type="radio"] {
   width: auto;
@@ -265,6 +263,8 @@ h2 .check.head { margin: 0; font: inherit; min-height: 44px; }
   line-height: 20px;
 }
 
+.picked-head { height: auto; min-height: 44px; overflow-wrap: anywhere; }
+
 #agent-btn img, #agent-btn .letter,
 .menu button img, .menu button .letter,
 .picked-head img, .picked-head .letter {
@@ -320,7 +320,7 @@ h2 .check.head { margin: 0; font: inherit; min-height: 44px; }
   font-size: 12px;
 }
 
-.menu button[aria-selected="true"], .session[aria-pressed="true"] {
+.menu button[aria-selected="true"], .session[aria-pressed="true"], .job-open[aria-pressed="true"] {
   background: var(--accent-soft);
 }
 
@@ -340,7 +340,17 @@ h2 .check.head { margin: 0; font: inherit; min-height: 44px; }
   overflow-wrap: anywhere;
 }
 
-.sid { font-weight: 600; }
+.session-list .session {
+  height: 6.2em;
+  grid-template-rows: 1.45em 2.9em;
+  line-height: 1.45;
+  align-content: center;
+  overflow: hidden;
+}
+
+.session-list .clamp { height: 2.9em; line-height: 1.45; }
+
+.sid { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 .clamp {
   display: -webkit-box;
@@ -412,20 +422,33 @@ hr {
 
 .error { color: var(--red); min-height: 1.2em; }
 
+.plans {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: 16px;
+}
+
+.plans h2 { margin-top: 0; }
+
 #jobs { list-style: none; padding: 0; margin: 8px 0 0; }
 
 .job {
   display: grid;
   gap: 4px;
   justify-items: start;
-  padding: 12px 0;
+  padding: 8px 0;
   border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
 }
+
+.job-open { margin: 0; }
 
 .quota-name { font-weight: 600; margin: 12px 0 0; }
 
-@media (max-width: 800px) {
+@media (max-width: 950px) {
+  body { height: auto; min-height: 100dvh; overflow: visible; }
   .split { grid-template-columns: 1fr; }
+  .plans { border-inline-start: 0; padding-inline-start: 2px; }
+  .times { flex-wrap: wrap; }
 }
 
 @media (prefers-reduced-motion: reduce) {

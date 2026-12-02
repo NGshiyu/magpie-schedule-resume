@@ -1,3 +1,5 @@
+import { argsHelp, clockMillis, delaySeconds } from "/schedule.mjs";
+
 const $ = (id) => document.getElementById(id);
 const state = {
   sessions: [],
@@ -5,6 +7,11 @@ const state = {
   jobs: [],
   agents: [],
   picked: null,
+  job: null,
+  timingKey: "",
+  sessionMissing: false,
+  sessionLimit: 300,
+  saving: false,
   agent: "",
   quotaError: "",
   page: 1,
@@ -140,13 +147,10 @@ function renderAgentMenu() {
 }
 
 function selectAgent(id) {
+  selectionRevision++;
   state.agent = id;
   state.page = 1;
-  if (state.picked && state.picked.agent !== id) {
-    state.picked = null;
-    $("form").hidden = true;
-    $("empty").hidden = false;
-  }
+  if (state.picked && state.picked.agent !== id) clearPick();
   closeMenu();
   renderAgentButton();
   renderAgentMenu();
@@ -203,12 +207,27 @@ function renderSessions() {
   }
 }
 
-function pick(s) {
+function clearPick() {
+  if (state.job) restoreJobFields(null);
+  state.job = state.picked = null;
+  $("form").hidden = true;
+  $("empty").hidden = false;
+  markJob();
+  refreshPreview();
+}
+
+function pick(s, job = null, missing = false) {
+  selectionRevision++;
+  const hadJob = state.job;
   state.picked = s;
+  state.job = job;
+  state.sessionMissing = missing;
+  $("form-error").textContent = "";
+  $("save-state").hidden = true;
   $("empty").hidden = true;
   $("form").hidden = false;
   $("picked-icon").replaceChildren(iconEl(s.agent, false));
-  $("picked-title").textContent = `${official(s.agent)} · ${s.id}`;
+  $("picked-text").textContent = `${official(s.agent)} · ${s.id}`;
   $("picked-name").textContent = s.title || "（无标题）";
   $("picked-dir").textContent = s.cwd || "没有目录";
   const agents = $("agents");
@@ -216,6 +235,9 @@ function pick(s) {
   const choices = [{ agent: s.agent, value: "" }].concat(
     (s.carry || []).map((c) => ({ agent: c.agent, value: c.agent })),
   );
+  if (job?.target && !choices.some((c) => c.value === job.target)) {
+    choices.push({ agent: job.target, value: job.target, unavailable: true });
+  }
   for (const c of choices) {
     const label = document.createElement("label");
     label.className = "agent-pick";
@@ -223,8 +245,9 @@ function pick(s) {
     input.type = "radio";
     input.name = "target";
     input.value = c.value;
+    input.checked = c.value === (job?.target || "");
+    input.disabled = Boolean(c.unavailable);
     if (!c.value) {
-      input.checked = true;
       const dot = document.createElement("span");
       dot.className = "live";
       dot.title = "原会话";
@@ -232,19 +255,13 @@ function pick(s) {
     }
     const name = document.createElement("span");
     name.className = "agent-name";
-    name.textContent = official(c.agent);
+    name.textContent = `${official(c.agent)}${c.unavailable ? "（不可接管）" : ""}`;
     label.append(input, iconEl(c.agent, false), name);
     agents.append(label);
   }
-  const hints = {
-    claude: "插在 claude 和 --resume 之间，例如 --permission-mode acceptEdits",
-    codex: "插在 codex resume 和会话 id 之间，例如 -c model_reasoning_effort=high",
-    grok: "插在 grok 和 --resume 之间，例如 --model grok-4",
-    opencode: "插在 opencode 和 --session 之间",
-    pi: "插在 pi 和 --session 之间",
-  };
-  $("args-hint").textContent = hints[s.agent] || "插在该智能体恢复命令里约定的位置；认不出的命令则附在末尾。";
+  if (job || hadJob) restoreJobFields(job);
   renderSessions();
+  markJob();
   syncGates();
   showFire();
   refreshPreview();
@@ -259,18 +276,26 @@ function windowLabel(w) {
   return `${w.name}${aside} · ${pct}${reset}`;
 }
 
-function paintQuotaBtn() {
-  const n = $("quotas").querySelectorAll("input:checked").length;
-  $("quota-btn").textContent = n ? `已选 ${n} 项` : "选择订阅";
+function selectedGates() {
+  return [...$("quotas").querySelectorAll("input:checked")].map((el) => ({
+    account: el.dataset.account, window: el.dataset.window,
+  }));
 }
 
-function renderQuotas() {
+function paintQuotaBtn() {
+  const n = selectedGates().length;
+  const legacy = typeof state.job?.wait === "string" ? `旧版条件：${state.job.wait}` : "";
+  $("quota-btn").textContent = n ? `已选 ${n} 项` : legacy || "选择订阅";
+}
+
+function renderQuotas(selected = selectedGates()) {
   const box = $("quotas");
-  const kept = new Set(
-    [...box.querySelectorAll("input:checked")].map((el) => `${el.dataset.account}\0${el.dataset.window}`),
-  );
+  const kept = new Set(selected.map((g) => `${g.account}\0${g.window}`));
+  const quotas = state.quotas.concat(selected.filter((g) => !state.quotas.some(
+    (q) => q.id === g.account && q.windows?.some((w) => w.name === g.window),
+  )).map((g) => ({ id: g.account, label: g.account, windows: [{ name: g.window, unavailable: true }] })));
   box.replaceChildren();
-  if (!state.quotas.length) {
+  if (!quotas.length) {
     const p = document.createElement("p");
     p.className = "secondary";
     p.textContent = state.quotaError || "没有读到额度";
@@ -278,7 +303,7 @@ function renderQuotas() {
     paintQuotaBtn();
     return;
   }
-  for (const q of state.quotas) {
+  for (const q of quotas) {
     const group = document.createElement("div");
     group.className = "group";
     group.textContent = q.label;
@@ -303,7 +328,7 @@ function renderQuotas() {
       input.checked = kept.has(`${q.id}\0${w.name}`);
       btn.setAttribute("aria-selected", input.checked ? "true" : "false");
       const text = document.createElement("span");
-      text.textContent = windowLabel(w);
+      text.textContent = w.unavailable ? `${w.name}（已不可用）` : windowLabel(w);
       btn.append(input, text);
       btn.addEventListener("click", () => {
         if ($("quota-btn").disabled) return;
@@ -332,150 +357,163 @@ function syncQuota() {
   }
 }
 
-function setOff(boxId, on) {
-  const box = $(boxId);
-  box.dataset.off = on ? "false" : "true";
-  box.querySelectorAll("input, select, textarea, button").forEach((el) => {
-    el.disabled = !on;
-  });
+function canEdit(job) {
+  return job.status === "scheduled" || job.status === "waiting-quota";
 }
 
 function syncGates() {
+  const { job, sessionMissing, saving } = state;
+  const locked = Boolean(job && (sessionMissing || !canEdit(job)));
+  const config = $("config");
+  config.disabled = locked || saving;
   syncQuota();
   const timed = $("use-when").checked;
-  setOff("when-box", timed);
-  $("plan").disabled = !timed && !$("use-quota").checked;
+  $("when-box").dataset.off = timed ? "false" : "true";
+  for (const radio of document.querySelectorAll("input[name=when]")) radio.disabled = !timed;
+  syncWhen();
+  const btn = $("plan");
+  btn.textContent = job ? "保存并覆盖" : "排入计划";
+  btn.hidden = locked;
+  btn.disabled = locked || saving || (!timed && !$("use-quota").checked);
+  $("exit-edit").hidden = !job;
+  $("exit-edit").disabled = saving;
+  const note = $("edit-state");
+  note.hidden = !job;
+  const text = sessionMissing ? "原会话不在列表中，仅可查看配置。"
+    : locked ? "此计划已开始执行或结束，仅可查看配置。"
+    : job ? "正在编辑已有计划。定时不变时，保留原开始时间。" : "";
+  if (note.textContent !== text) note.textContent = text;
 }
 
 function isClock() {
   return document.querySelector("input[name=when]:checked")?.value === "clock";
 }
 
-const SPIN = { h: 24, m: 60, s: 60 };
+function checkRadio(name, value) {
+  for (const radio of document.querySelectorAll(`input[name=${name}]`)) {
+    radio.checked = radio.value === value;
+  }
+}
 
-function clampSpin(id) {
-  const el = $(id);
-  const raw = String(el.value ?? "").trim();
-  let n = raw === "" ? 0 : Number(raw);
-  if (!Number.isInteger(n)) n = Math.trunc(n);
-  if (!Number.isFinite(n) || n < 0) n = 0;
-  if (n > SPIN[id]) n = SPIN[id];
-  el.value = String(n);
+function setClock(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  $("at-date").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  $("at-h").value = String(d.getHours() % 12 || 12);
+  $("at-m").value = String(d.getMinutes());
+  $("at-ap").value = d.getHours() >= 12 ? "pm" : "am";
 }
 
 function syncWhen() {
   const clock = isClock();
+  const timed = $("use-when").checked;
   $("form").dataset.when = clock ? "clock" : "delay";
   $("delay-fields").inert = clock;
   $("clock-fields").inert = !clock;
-  if (clock && !$("at-date").value) {
-    const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
-    const p = (n) => String(n).padStart(2, "0");
-    $("at-date").value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-    const h24 = d.getHours();
-    const h12 = h24 % 12 || 12;
-    $("at-h").value = String(h12);
-    $("at-m").value = String(d.getMinutes());
-    $("at-ap").value = h24 >= 12 ? "pm" : "am";
-  }
+  for (const input of $("delay-fields").querySelectorAll("input")) input.disabled = !timed || clock;
+  for (const input of $("clock-fields").querySelectorAll("input, select")) input.disabled = !timed || !clock;
+  if (clock && !$("at-date").value) setClock(new Date(Date.now() + 7_200_000));
 }
 
-// Same edges as clockMillis in lib/schedule.mjs. Sent as fireAt so a host
-// that has not reloaded still schedules the picked wall time.
-function clientClockMs() {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec($("at-date").value.trim());
-  const hour = String($("at-h").value ?? "").trim();
-  const minute = String($("at-m").value ?? "").trim() || "0";
-  const ap = String($("at-ap").value ?? "").trim().toLowerCase();
-  if (!m || !/^\d{1,2}$/.test(hour) || !/^\d{1,2}$/.test(minute)) return null;
-  const h = Number(hour);
-  const min = Number(minute);
-  if (h < 1 || h > 12 || min > 59 || (ap !== "am" && ap !== "pm")) return null;
-  const hour24 = h === 12 ? (ap === "am" ? 0 : 12) : ap === "pm" ? h + 12 : h;
-  const y = +m[1];
-  const mo = +m[2];
-  const d = +m[3];
-  const t = new Date(y, mo - 1, d, hour24, min, 0, 0).getTime();
-  if (!Number.isFinite(t)) return null;
-  const check = new Date(t);
-  if (check.getFullYear() !== y || check.getMonth() !== mo - 1 || check.getDate() !== d) return null;
-  return t;
+function timingFields() {
+  if (!$("use-when").checked) return { when: "none" };
+  if (isClock()) return {
+    when: "clock", date: $("at-date").value, hour: $("at-h").value,
+    minute: $("at-m").value, ap: $("at-ap").value,
+  };
+  return { when: "delay", h: $("h").value, m: $("m").value, s: $("s").value };
+}
+
+function restoreTiming(job) {
+  // 旧计划只存执行时刻，无法还原倒计时模式。
+  const saved = job?.timing;
+  const legacy = job && saved === undefined && job.fireAt > Date.parse(job.createdAt);
+  $("use-when").checked = Boolean(saved || legacy);
+  checkRadio("when", saved?.when === "clock" || legacy ? "clock" : "delay");
+  for (const [id, fallback] of [["h", 2], ["m", 0], ["s", 0]]) $(id).value = String(saved?.[id] ?? fallback);
+  $("at-date").value = "";
+  if (legacy) setClock(new Date(job.fireAt));
+  if (saved?.when === "clock") {
+    $("at-date").value = saved.date;
+    for (const [id, key] of [["at-h", "hour"], ["at-m", "minute"], ["at-ap", "ap"]]) {
+      $(id).value = String(saved[key]);
+    }
+  }
+  return timingFields();
+}
+
+function restoreJobFields(job) {
+  state.timingKey = JSON.stringify(restoreTiming(job));
+  $("use-quota").checked = Boolean(job?.wait);
+  checkRadio("op", job?.wait?.op || "and");
+  renderQuotas(job?.wait?.gates || []);
+  $("args").value = (job?.args || []).join(" ");
+  $("prompt").value = job?.prompt || "";
 }
 
 function showFire() {
-  if (!$("use-when").checked) {
-    $("fire-line").textContent = " ";
-    return;
+  const timing = timingFields();
+  const line = $("fire-line");
+  line.textContent = " ";
+  if (timing.when === "none") return;
+  try {
+    const t = state.job && state.timingKey === JSON.stringify(timing) ? state.job.fireAt
+      : timing.when === "clock" ? clockMillis(timing.date, timing.hour, timing.minute, timing.ap)
+        : Date.now() + delaySeconds(timing.h, timing.m, timing.s) * 1000;
+    const date = new Date(t);
+    line.textContent = Number.isFinite(date.getTime()) ? `${date.toLocaleString()} 开始` : "定时无效";
+  } catch (err) {
+    line.textContent = err.message;
   }
-  if (isClock()) {
-    const t = clientClockMs();
-    $("fire-line").textContent = t == null ? "定时无效" : `${new Date(t).toLocaleString()} 开始`;
-    return;
-  }
-  const parts = ["h", "m", "s"].map((id) => Number($(id).value || 0));
-  if (!parts.every((n) => Number.isFinite(n) && n >= 0)) {
-    $("fire-line").textContent = "定时无效";
-    return;
-  }
-  const t = Date.now() + (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
-  $("fire-line").textContent = `${new Date(t).toLocaleString()} 开始`;
 }
 
 function formBody() {
   const use = $("use-quota").checked;
-  const gates = [];
-  if (use) {
-    for (const el of $("quotas").querySelectorAll("input:checked")) {
-      gates.push({ account: el.dataset.account, window: el.dataset.window });
-    }
-  }
-  const timed = $("use-when").checked;
-  const clock = timed && isClock();
-  const body = {
+  const gates = use ? selectedGates() : [];
+  const timing = timingFields();
+  const legacy = use && !gates.length && typeof state.job?.wait === "string";
+  return {
+    ...timing,
     agent: state.picked.agent,
     id: state.picked.id,
-    when: "delay",
-    waitOn: use,
+    jobId: state.job?.id,
+    keepTime: Boolean(state.job && state.timingKey === JSON.stringify(timing)),
+    waitOn: use && !legacy,
+    wait: legacy ? state.job.wait : undefined,
     op: document.querySelector("input[name=op]:checked")?.value || "and",
     gates,
     target: document.querySelector("input[name=target]:checked")?.value || "",
     args: $("args").value,
     prompt: $("prompt").value,
   };
-  if (!timed) {
-    body.h = "0";
-    body.m = "0";
-    body.s = "0";
-    body.fireAt = Date.now();
-  } else if (clock) {
-    body.when = "clock";
-    body.date = $("at-date").value;
-    body.hour = $("at-h").value;
-    body.minute = $("at-m").value;
-    body.ap = $("at-ap").value;
-    const t = clientClockMs();
-    if (t != null) body.fireAt = t;
-  } else {
-    for (const id of ["h", "m", "s"]) clampSpin(id);
-    body.h = $("h").value;
-    body.m = $("m").value;
-    body.s = $("s").value;
-    const parts = [body.h, body.m, body.s].map((n) => Number(n || 0));
-    if (parts.every((n) => Number.isFinite(n) && n >= 0)) {
-      body.fireAt = Date.now() + (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000;
-    }
-  }
-  return body;
 }
 
 let previewTimer = 0;
+let previewRevision = 0;
 function refreshPreview() {
   clearTimeout(previewTimer);
+  const revision = ++previewRevision;
+  $("preview").hidden = true;
+  $("cmd-label").hidden = true;
+  $("preview-note").hidden = true;
+  if (!state.picked) return;
+  const target = document.querySelector("input[name=target]:checked")?.value || state.picked.agent;
+  const help = argsHelp(target);
+  $("args-hint").textContent = help.hint;
+  $("args").placeholder = help.placeholder;
+  if (state.job && (state.sessionMissing || !canEdit(state.job))) {
+    $("preview").textContent = state.job.command || state.job.preview || "";
+    $("cmd-label").textContent = "计划命令";
+    $("preview").hidden = $("cmd-label").hidden = !$("preview").textContent;
+    return;
+  }
+  $("cmd-label").textContent = "将执行";
+  const picked = state.picked;
   previewTimer = setTimeout(async () => {
-    if (!state.picked) return;
+    if (revision !== previewRevision || state.picked !== picked) return;
     const body = formBody();
     try {
       const view = await api("/api/preview", { method: "POST", body: JSON.stringify(body) });
+      if (revision !== previewRevision || state.picked !== picked) return;
       const command = view.command || "";
       $("preview").textContent = command || view.note || "";
       const show = Boolean($("preview").textContent);
@@ -485,6 +523,7 @@ function refreshPreview() {
       $("preview-note").hidden = !$("preview-note").textContent;
       $("form-error").textContent = view.fireError || " ";
     } catch (err) {
+      if (revision !== previewRevision || state.picked !== picked) return;
       $("preview").hidden = true;
       $("cmd-label").hidden = true;
       $("preview-note").hidden = true;
@@ -499,6 +538,40 @@ function waitText(w) {
   const op = w.op === "or" ? "任一" : "全部";
   const names = (w.gates || []).map((g) => `${String(g.account).split("/")[0]} ${g.window}`).join("、");
   return `额度${op}：${names}`;
+}
+
+let selectionRevision = 0;
+async function openJob(job) {
+  const revision = ++selectionRevision;
+  const matches = (s) => s.agent === job.agent && s.id === job.sessionId;
+  let session = state.sessions.find(matches);
+  if (!session) {
+    try {
+      const body = await api("/api/sessions?limit=1000");
+      if (revision !== selectionRevision) return;
+      state.sessions = body.sessions || [];
+      state.sessionLimit = 1000;
+      session = state.sessions.find(matches);
+    } catch {
+      if (revision !== selectionRevision) return;
+    }
+  }
+  state.agent = job.agent;
+  $("q").value = "";
+  const index = state.sessions.filter((s) => s.agent === job.agent).findIndex(matches);
+  state.page = index < 0 ? 1 : Math.floor(index / pageSize()) + 1;
+  closeMenu();
+  renderAgentButton();
+  renderAgentMenu();
+  pick(session || { agent: job.agent, id: job.sessionId, title: job.title, cwd: job.cwd }, job, !session);
+  $("sessions").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+  $("picked-title").focus();
+}
+
+function markJob() {
+  for (const button of $("jobs").querySelectorAll(".job-open")) {
+    button.setAttribute("aria-pressed", String(button.dataset.id === state.job?.id));
+  }
 }
 
 function renderJobs() {
@@ -525,7 +598,13 @@ function renderJobs() {
     const quota = waitText(job.wait);
     const prompt = job.prompt ? ` · ${job.prompt.slice(0, 40)}` : "";
     meta.textContent = `${who}${quota ? ` · ${quota}` : ""} · ${fire}${prompt}`;
-    li.append(title, meta);
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "session job-open";
+    open.dataset.id = job.id;
+    open.addEventListener("click", () => openJob(job));
+    open.append(title, meta);
+    li.append(open);
     if (job.preview || job.command) {
       const code = document.createElement("code");
       code.textContent = job.command || job.preview;
@@ -556,19 +635,41 @@ function renderJobs() {
     }
     list.append(li);
   }
+  markJob();
 }
 
+let jobsRevision = 0;
 async function loadJobs() {
-  const body = await api("/api/jobs");
-  state.jobs = body.jobs || [];
-  renderJobs();
+  const revision = ++jobsRevision;
+  try {
+    const { jobs = [] } = await api("/api/jobs");
+    if (revision !== jobsRevision) return;
+    if (JSON.stringify(jobs) !== JSON.stringify(state.jobs) || $("jobs-state").dataset.loaded !== "true") {
+      state.jobs = jobs;
+      $("jobs-state").dataset.loaded = "true";
+      renderJobs();
+    }
+    const current = state.job && jobs.find((j) => j.id === state.job.id);
+    if (current && current.status !== state.job.status) {
+      if (!canEdit(current)) {
+        pick(state.picked, current, state.sessionMissing);
+      } else {
+        state.job = { ...state.job, status: current.status };
+        syncGates();
+      }
+    }
+  } catch (err) {
+    if (revision !== jobsRevision) return;
+    $("jobs-state").dataset.loaded = "false";
+    $("jobs-state").textContent = `读取计划失败：${err.message}`;
+  }
 }
 
 async function loadAll() {
   $("list-state").textContent = "正在读取会话…";
   try {
     const [sessions, agents, quotas] = await Promise.all([
-      api("/api/sessions?limit=300"),
+      api(`/api/sessions?limit=${state.sessionLimit}`),
       api("/api/agents").catch(() => ({ agents: [] })),
       api("/api/quotas").catch((err) => ({ quotas: [], error: err.message })),
     ]);
@@ -583,11 +684,10 @@ async function loadAll() {
     renderAgentMenu();
     renderSessions();
     renderQuotas();
-    if (state.picked) {
+    if (state.picked && !state.job) {
       const still = state.sessions.find((s) => s.agent === state.picked.agent && s.id === state.picked.id);
       if (still) pick(still);
     }
-    await loadJobs();
   } catch (err) {
     $("list-state").textContent = err.message;
   }
@@ -609,7 +709,12 @@ $("page-next").addEventListener("click", () => {
   state.page += 1;
   renderSessions();
 });
-$("reload").addEventListener("click", loadAll);
+$("reload").addEventListener("click", () => { loadAll(); loadJobs(); });
+$("exit-edit").addEventListener("click", () => {
+  if (state.sessionMissing) clearPick();
+  else pick(state.picked);
+  ($("form").hidden ? $("agent-btn") : $("picked-title")).focus();
+});
 $("agent-btn").addEventListener("click", () => {
   if ($("agent-list").hidden) openMenu();
   else closeMenu();
@@ -639,18 +744,7 @@ $("form").addEventListener("input", () => {
   showFire();
   refreshPreview();
 });
-$("delay-fields").addEventListener("click", (ev) => {
-  const btn = ev.target.closest("button.step");
-  if (!btn || btn.disabled) return;
-  const id = btn.dataset.for;
-  let n = Number($(id).value);
-  if (!Number.isFinite(n)) n = 0;
-  n = Math.min(SPIN[id], Math.max(0, n + Number(btn.dataset.dir)));
-  $(id).value = String(n);
-  $(id).dispatchEvent(new Event("input", { bubbles: true }));
-});
 $("form").addEventListener("change", (ev) => {
-  if (SPIN[ev.target?.id]) clampSpin(ev.target.id);
   if (String(ev.target?.id || "").startsWith("use-")) syncGates();
   if (ev.target?.name === "when") syncWhen();
   showFire();
@@ -658,18 +752,29 @@ $("form").addEventListener("change", (ev) => {
 });
 $("form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  if (!$("use-when").checked && !$("use-quota").checked) return;
-  const btn = $("plan");
-  btn.disabled = true;
+  if ($("plan").disabled) return;
+  const revision = selectionRevision;
+  const job = state.job;
+  state.saving = true;
+  syncGates();
+  clearTimeout(previewTimer);
+  previewRevision++;
   $("form-error").textContent = "";
+  $("save-state").hidden = true;
   try {
-    const body = formBody();
-    if (body.when === "clock" && body.fireAt == null) throw new Error("指定时间无效");
-    await api("/api/jobs", { method: "POST", body: JSON.stringify(body) });
+    const path = job ? `/api/jobs/${encodeURIComponent(job.id)}` : "/api/jobs";
+    const { job: saved } = await api(path, { method: "POST", body: JSON.stringify(formBody()) });
+    if (revision === selectionRevision) {
+      if (job) pick(state.picked, saved);
+      $("save-state").textContent = job ? "已覆盖此计划。" : "已排入计划。";
+      $("save-state").hidden = false;
+      $("save-state").focus();
+    }
     await loadJobs();
   } catch (err) {
-    $("form-error").textContent = err.message;
+    if (revision === selectionRevision) $("form-error").textContent = err.message;
   } finally {
+    state.saving = false;
     syncGates();
   }
 });
@@ -678,4 +783,5 @@ syncWhen();
 showFire();
 syncGates();
 loadAll();
-setInterval(() => loadJobs().catch(() => {}), 3000);
+loadJobs();
+setInterval(loadJobs, 3000);

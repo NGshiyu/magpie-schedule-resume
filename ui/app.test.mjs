@@ -1,19 +1,34 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { webcrypto } from "node:crypto";
 import vm from "node:vm";
 import test from "node:test";
-import { argsHelp, carryNote, localTimestamp, planPreview } from "../lib/schedule.mjs";
+import { argsHelp, carryNote, localTimestamp, planPreview, previewLoading } from "../lib/schedule.mjs";
 
 function page() {
   const elements = new Map();
   const formHandlers = new Map();
-  const makeElement = () => ({
-    value: "", textContent: "", hidden: false, dataset: {}, children: [], handlers: {},
+  let focused;
+  const makeElement = (tag = "div") => ({
+    tagName: tag.toUpperCase(), value: "", textContent: "", hidden: false, dataset: {}, children: [], handlers: {},
     addEventListener(type, handler) { this.handlers[type] = handler; },
-    append(...children) { this.children.push(...children); },
-    replaceChildren(...children) { this.children = children; },
+    append(...children) { children.forEach(child => { child.parentElement = this; }); this.children.push(...children); },
+    replaceChildren(...children) { this.children = []; this.append(...children); },
     attributes: {},
-    setAttribute(name, value) { this.attributes[name] = value; }, focus() {}, querySelectorAll: () => [],
+    setAttribute(name, value) { this.attributes[name] = value; },
+    focus() { focused = this; }, scrollIntoView() {},
+    click() { return this.handlers.click?.({ target: this }); },
+    matches(selector) {
+      if (selector.startsWith(".")) return (this.className || "").split(" ").includes(selector.slice(1));
+      if (selector === "input:checked") return this.tagName === "INPUT" && this.checked;
+      if (selector === '[aria-pressed="true"]') return this.attributes["aria-pressed"] === "true";
+      return false;
+    },
+    closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector); },
+    querySelectorAll(selector) {
+      return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]);
+    },
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; },
   });
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -32,9 +47,11 @@ function page() {
   };
   const timers = new Map();
   const requests = [];
+  const frames = [];
   let timerId = 0;
   const context = vm.createContext({
-    argsHelp, carryNote, localTimestamp, planPreview, URLSearchParams, URL, location: { search: "" },
+    crypto: webcrypto,
+    argsHelp, carryNote, localTimestamp, planPreview, previewLoading, URLSearchParams, URL, location: { search: "" },
     window: { confirm: () => { throw new Error("sandbox blocks native confirm"); } },
     document: {
       createElement: makeElement,
@@ -46,6 +63,7 @@ function page() {
       },
       querySelectorAll: (selector) => radios[/name=(\w+)/.exec(selector)?.[1]] || [],
     },
+    requestAnimationFrame(callback) { frames.push(callback); },
     setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
     clearTimeout(id) { timers.delete(id); },
     fetch(path, options) {
@@ -62,18 +80,16 @@ function page() {
   vm.runInContext('state.picked = { agent: "claude", id: "original" };', context);
   element("args").value = "--test value";
   element("use-when").checked = true;
-  element("jobs").querySelectorAll = (selector) => selector === ".job-delete"
-    ? element("jobs").children.flatMap(li => li.children.at(-1).children.filter(button => button.className === "ghost job-delete"))
-    : [];
   return {
-    element, requests,
+    element, requests, focused: () => focused,
+    frame: () => frames.shift()(),
     evaluate: (script) => vm.runInContext(script, context),
     refresh: () => vm.runInContext("refreshPreview()", context),
     select(value) {
       target.value = value;
       formHandlers.get("change")({ target: { name: "target", value } });
     },
-    deselect: () => vm.runInContext("state.picked = null", context),
+    deselect: () => vm.runInContext("state.picked = null; refreshPreview()", context),
     fire() {
       const [id, callback] = [...timers.entries()].at(-1);
       timers.delete(id);
@@ -81,6 +97,128 @@ function page() {
     },
   };
 }
+
+test("saving renders the returned plan before dispatch and ignores stale polling", async () => {
+  const p = page();
+  p.element("jobs-filter").value = "done";
+  p.evaluate("state.jobsPage = 9");
+  const stale = p.evaluate("loadJobs()");
+  const saving = p.element("form").handlers.submit({ preventDefault() {} });
+  await p.element("form").handlers.submit({ preventDefault() {} });
+  assert.equal(p.requests.length, 1, "no POST before placeholder paint");
+  assert.match(p.element("jobs").children[0].children[0].textContent, /正在保存（尚未确认入队）/);
+  assert.equal(p.element("jobs-filter").value, "all");
+  assert.equal(p.element("jobs-page").textContent, "1/1");
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.requests.length, 2);
+  const saved = { id: "new", agent: "claude", sessionId: "original", title: "New plan", status: "pending-activation", activation: "version", timing: { when: "delay", h: 0, m: 0, s: 0 } };
+  p.requests[1].resolve({ job: saved });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.element("jobs").querySelector(".job-open").dataset.id, "new");
+  assert.equal(p.element("jobs-filter").value, "all");
+  assert.equal(p.element("jobs-page").textContent, "1/1");
+  assert.match(p.element("save-state").textContent, /等待启用/);
+  p.requests[0].resolve({ jobs: [] });
+  await stale;
+  await p.evaluate("loadJobs()");
+  assert.equal(p.element("jobs").children.length, 1);
+  p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.requests.length, 2);
+  p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.requests[2].path, "/api/jobs/new/activate");
+  assert.equal(p.requests[2].body.activation, "version");
+  p.requests[2].reject(new Error("offline"));
+  await saving;
+  assert.equal(p.evaluate("state.saving"), false);
+  assert.match(p.element("jobs-state").textContent, /启用未确认.*offline/);
+  assert.notEqual(p.element("save-state").textContent, "已排入计划。");
+  const retry = p.element("jobs").querySelector(".job-activate").click();
+  await p.element("jobs").querySelector(".job-activate").click();
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(p.requests.length, 4);
+  p.requests[3].resolve({ job: { ...saved, status: "scheduled" } });
+  await retry;
+  assert.equal(p.element("jobs").querySelector(".job-activate"), undefined);
+  assert.equal(p.evaluate("state.job.status"), "scheduled");
+});
+
+test("activation retry renders the completed command and invalidates pending previews", async () => {
+  const p = page();
+  p.evaluate(`pick(state.picked, { id: 'one', status: 'pending-activation', activation: 'v',
+    preview: 'claude --resume <新会话>', carry: true, timing: { when: 'delay', h: 0, m: 0, s: 0 } });`);
+  const preview = p.fire();
+  const activating = p.evaluate("activateSavedJob(state.job)");
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  const done = { id: "one", status: "done", activation: "v", command: "claude --resume actual", carry: true };
+  p.requests[1].resolve({ job: done });
+  await activating;
+  assert.match(p.element("preview").textContent, /claude --resume actual/);
+  p.requests[0].resolve({ command: "claude --resume <新会话>" });
+  await preview;
+  const polling = p.evaluate("loadJobs()");
+  p.requests[2].resolve({ jobs: [done] });
+  await polling;
+  assert.match(p.element("preview").textContent, /claude --resume actual/);
+  assert.doesNotMatch(p.element("preview").textContent, /<新会话>/);
+});
+
+test("successful saves reset saving without depending on a follow-up list request", async () => {
+  const p = page();
+  const saving = p.element("form").handlers.submit({ preventDefault() {} });
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  const saved = { id: "new", status: "pending-activation", activation: "v", timing: { when: "delay", h: 0, m: 0, s: 0 } };
+  p.requests[0].resolve({ job: saved });
+  await new Promise(resolve => setImmediate(resolve));
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  p.requests[1].resolve({ job: { ...saved, status: "scheduled" } });
+  await saving;
+  assert.equal(p.requests.length, 2);
+  assert.equal(p.evaluate("state.saving"), false);
+  assert.equal(p.element("save-state").textContent, "已排入计划。");
+  assert.equal(p.element("plan").disabled, false);
+});
+
+test("saving placeholder survives slow validation, polling and retry", async (t) => {
+  const p = page();
+  const start = performance.now();
+  const saving = p.element("form").handlers.submit({ preventDefault() {} });
+  const appeared = performance.now() - start;
+  assert.match(p.element("jobs").children[0].children[0].textContent, /正在保存/);
+  assert.equal(p.requests.length, 0);
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  const first = p.requests[0].body;
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await p.evaluate("loadJobs()");
+  assert.equal(p.requests.length, 1);
+  assert.match(p.element("jobs").children[0].children[0].textContent, /尚未确认入队/);
+  p.requests[0].reject(new Error("offline"));
+  await saving;
+  assert.match(p.element("jobs").children[0].children[0].textContent, /保存未确认.*offline/);
+  const poll = p.evaluate("loadJobs()");
+  p.requests[1].resolve({ jobs: [] });
+  await poll;
+  const retry = p.element("jobs").children[0].children[1].click();
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(p.requests[2].body, first);
+  p.requests[2].resolve({ job: { id: "retried", status: "pending-activation", activation: "v" } });
+  await new Promise(resolve => setImmediate(resolve));
+  p.frame(); p.frame();
+  await new Promise(resolve => setImmediate(resolve));
+  p.requests[3].resolve({ job: { id: "retried", status: "scheduled" } });
+  await retry;
+  assert.equal(p.evaluate("state.localSave"), null);
+  assert.equal(p.element("jobs").children.length, 1);
+  t.diagnostic(`local placeholder=${appeared.toFixed(1)}ms; unconfirmed network held for 200ms`);
+});
 
 test("plans filter and paginate with commands inside their main button", () => {
   const p = page();
@@ -353,7 +491,8 @@ test("finished plan details retain the saved command despite an old preview", as
   p.evaluate(`pick(state.picked, { id: 'legacy', status: 'done', command: 'saved command', carry: true,
     wait: 'codex/account', fireAt: new Date(2026, 10, 4, 15, 6, 7).getTime(), createdAt: '2026-11-01T00:00:00Z' })`);
   assert.match(p.element("preview").textContent, /2026-11-04 15:06:07/);
-  assert.match(p.element("preview").textContent, /magpie quota wait 'codex\/account' --quiet 完成后/);
+  assert.match(p.element("preview").textContent, /在使用 "magpie quota wait 'codex\/account' --quiet" 命令等待额度恢复之后/);
+  assert.match(p.element("preview").textContent, /在由 magpie 转换原会话为接管会话之后/);
   assert.match(p.element("preview").textContent, /将执行 saved command/);
   assert.equal(p.element("preview-note").textContent, carryNote);
   assert.equal(p.requests.length, 1);
@@ -377,6 +516,7 @@ test("preview shares server time and reserves notes across conversion, loading a
   }
   p.refresh();
   const pending = p.fire();
+  assert.equal(p.element("preview").textContent, previewLoading);
   p.requests.at(-1).reject(new Error("offline"));
   await pending;
   assert.equal(p.element("preview-note").hidden, false);
@@ -389,17 +529,21 @@ test("plan description orders time, real quota checks, conversion and launch", (
   assert.equal(planPreview(base), "在 2026-11-04 15:06:07（本地时间）之后\n将执行 codex resume saved");
   for (const op of ["and", "or"]) {
     const wait = { op, gates: [{ account: "codex/a", window: "Weekly" }, { account: "codex/b", window: "5 hours" }] };
-    const text = planPreview({ ...base, wait, carry: true });
+    const text = planPreview({ ...base, wait, carry: true, agent: "pi", sessionId: "sid1", target: "opencode" });
     assert.ok(text.indexOf("2026-11-04") < text.indexOf("magpie quota --json"));
     assert.match(text, new RegExp(op === "or" ? "任一.*OR" : "全部.*AND"));
     assert.match(text, /codex\/a \/ Weekly、codex\/b \/ 5 hours/);
-    assert.ok(text.indexOf("额度满足之后") < text.indexOf("转换"));
+    assert.ok(text.indexOf("额度恢复之后") < text.indexOf("转换"));
     assert.ok(text.indexOf("转换") < text.indexOf("将执行"));
-    assert.doesNotMatch(text, /quota wait/);
+    assert.match(text, /在由 magpie 转换原会话 pi\/sid1 为 opencode 接管会话之后/);
     assert.doesNotMatch(planPreview({ ...base, timed: false, wait }), /本地时间/);
   }
-  assert.equal(planPreview({ command: "saved", wait: "a'b" }), "magpie quota wait 'a'\\''b' --quiet 完成后\n将执行 saved");
+  assert.equal(
+    planPreview({ command: "saved", wait: "a'b" }),
+    "在使用 \"magpie quota wait 'a'\\''b' --quiet\" 命令等待额度恢复之后\n将执行 saved",
+  );
   assert.equal(planPreview({}), "-");
+  assert.match(planPreview({ carry: true }), /在由 magpie 转换原会话为接管会话之后/);
   assert.match(planPreview({ carry: true }), /将执行 转换返回的启动命令/);
 });
 
@@ -419,4 +563,114 @@ test("markup and styles keep preview visible, primary exit and compact touch act
   assert.match(css, /\.job-actions button::before \{[^}]*inset: 6px 0/);
   assert.match(css, /#preview-notes::before \{ content: attr\(data-reserve\); visibility: hidden/);
   assert.match(html, /<p id="preview-note"><\/p>/);
+});
+
+test("countdown defaults and clearing stay zero without rewriting valid edits", () => {
+  const p = page();
+  const html = fs.readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  p.evaluate("restoreTiming(null)");
+  for (const id of ["h", "m", "s"]) {
+    assert.match(html, new RegExp(`id="${id}"[^>]*min="0"[^>]*value="0"`));
+    const input = p.element(id);
+    assert.equal(input.value, "0");
+    for (const value of ["", "-2", "NaN"]) {
+      input.value = value;
+      input.handlers.input();
+      assert.equal(input.value, "0");
+    }
+    input.value = "012";
+    input.handlers.input();
+    assert.equal(input.value, "012");
+    input.handlers.blur();
+    assert.equal(input.value, "12");
+  }
+});
+
+test("list arrows select adjacent rows, retain focus, and ignore unrelated controls", async () => {
+  const p = page();
+  p.evaluate(`state.agent = 'claude';
+    state.sessions = ['a', 'b', 'c'].map(id => ({ agent: 'claude', id }));
+    state.jobs = state.sessions.map(s => ({ id: s.id, sessionId: s.id, agent: s.agent, status: 'scheduled' }));
+    renderSessions(); renderJobs();`);
+  for (const [id, selector] of [["sessions", ".session"], ["jobs", ".job-open"]]) {
+    const list = p.element(id);
+    const key = (target, name) => {
+      let prevented = false;
+      list.handlers.keydown({ target, key: name, preventDefault() { prevented = true; } });
+      return prevented;
+    };
+    assert.equal(key(list.querySelectorAll(selector)[0], "ArrowDown"), true);
+    assert.equal(p.evaluate(id === "jobs" ? "state.job.id" : "state.picked.id"), "b");
+    assert.equal(p.focused(), list.querySelectorAll(selector)[1]);
+    key(p.focused(), "ArrowUp");
+    assert.equal(p.evaluate("state.picked.id"), "a");
+    key(p.focused(), "ArrowUp");
+    assert.equal(p.evaluate("state.picked.id"), "a");
+    assert.equal(key(p.element("prompt"), "ArrowDown"), false);
+    if (id === "jobs") assert.equal(key(list.querySelectorAll(".job-delete")[0], "ArrowDown"), false);
+  }
+  assert.equal(p.requests.length, 0);
+});
+
+test("quota validation blocks loading, failures, stale gates and legacy saves", async () => {
+  const p = page();
+  p.element("use-quota").checked = true;
+  const check = (pattern) => {
+    p.evaluate("syncGates(); refreshPreview()");
+    assert.equal(p.element("plan").disabled, true);
+    assert.match(p.element("form-error").textContent, pattern);
+  };
+  check(/正在读取额度/);
+  p.evaluate("state.quotaLoading = false; state.quotaError = 'offline'");
+  check(/读取额度失败.*offline/);
+  p.evaluate("state.quotaError = ''");
+  check(/至少一个有效额度窗口/);
+  p.evaluate(`state.quotas = [{ id: 'a', label: 'A', windows: [{ name: 'Weekly' }] }];
+    renderQuotas([{ account: 'a', window: 'Weekly' }]); syncGates();`);
+  assert.equal(p.element("plan").disabled, false);
+  const option = p.element("quotas").children[1];
+  option.click();
+  assert.equal(p.element("plan").disabled, true);
+  assert.match(p.element("form-error").textContent, /至少一个有效额度窗口/);
+  option.click();
+  assert.equal(p.element("plan").disabled, false);
+  const checkbox = option.children[0];
+  checkbox.checked = false;
+  option.handlers.click({ target: checkbox });
+  assert.equal(p.element("plan").disabled, true);
+  assert.match(p.element("form-error").textContent, /至少一个有效额度窗口/);
+  option.click();
+  p.evaluate("state.quotas[0].error = 'unavailable'");
+  check(/已不可用/);
+  p.evaluate("state.quotas = []; renderQuotas()");
+  check(/已不可用/);
+  p.evaluate(`pick(state.picked, { id: 'old', status: 'scheduled', wait: 'legacy/account' });`);
+  check(/至少一个有效额度窗口/);
+  assert.equal(p.evaluate("formBody().wait"), undefined);
+  assert.equal(p.evaluate("formBody().waitOn"), true);
+  p.element("plan").disabled = false;
+  await p.element("form").handlers.submit({ preventDefault() {} });
+  assert.equal(p.requests.length, 0);
+  p.element("use-quota").checked = false;
+  p.element("use-when").checked = true;
+  p.evaluate("syncGates(); refreshPreview()");
+  assert.equal(p.element("plan").disabled, false);
+});
+
+test("quota reload disables old selections immediately and fails closed", async () => {
+  const p = page();
+  p.element("use-quota").checked = true;
+  p.evaluate(`state.quotaLoading = false;
+    state.quotas = [{ id: 'a', label: 'A', windows: [{ name: 'Weekly' }] }];
+    renderQuotas([{ account: 'a', window: 'Weekly' }]);`);
+  assert.equal(p.element("plan").disabled, false);
+  const pending = p.evaluate("loadAll()");
+  assert.equal(p.element("plan").disabled, true);
+  assert.match(p.element("form-error").textContent, /正在读取额度/);
+  p.requests.find(r => r.path.startsWith('/api/sessions')).resolve({ sessions: [] });
+  p.requests.find(r => r.path === '/api/agents').resolve({ agents: [] });
+  p.requests.find(r => r.path === '/api/quotas').reject(new Error('offline'));
+  await pending;
+  assert.equal(p.element("plan").disabled, true);
+  assert.match(p.element("form-error").textContent, /读取额度失败.*offline/);
 });

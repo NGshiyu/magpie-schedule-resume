@@ -1,4 +1,4 @@
-import { argsHelp, carryNote, localTimestamp, planPreview } from "/schedule.mjs";
+import { argsHelp, carryNote, localTimestamp, planPreview, previewLoading } from "/schedule.mjs";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -14,6 +14,7 @@ const state = {
   saving: false,
   agent: "",
   quotaError: "",
+  quotaLoading: true,
   page: 1,
   jobsPage: 1,
 };
@@ -209,6 +210,7 @@ function renderSessions() {
 }
 
 const statusLabels = {
+  "pending-activation": "等待启用（尚未执行）",
   scheduled: "等待时刻", "waiting-quota": "等待额度", running: "正在打开",
   done: "已打开终端", failed: "失败", cancelled: "已取消",
 };
@@ -312,6 +314,19 @@ function selectedGates() {
   }));
 }
 
+function quotaValidation() {
+  if (!$("use-quota").checked) return "";
+  if (state.quotaLoading) return "正在读取额度，请稍候。";
+  if (state.quotaError) return `读取额度失败：${state.quotaError}`;
+  const gates = selectedGates();
+  if (!gates.length) return "请选择至少一个有效额度窗口。";
+  if (gates.some((g) => !state.quotas.some((q) => q.id === g.account && !q.error
+    && q.windows?.some((w) => w.name === g.window && !w.unavailable)))) {
+    return "所选额度窗口已不可用，请重新选择有效窗口。";
+  }
+  return "";
+}
+
 function paintQuotaBtn() {
   const n = selectedGates().length;
   const legacy = typeof state.job?.wait === "string" ? `旧版条件：${state.job.wait}` : "";
@@ -331,6 +346,7 @@ function renderQuotas(selected = selectedGates()) {
     p.textContent = state.quotaError || "没有读到额度";
     box.append(p);
     paintQuotaBtn();
+    syncGates();
     return;
   }
   for (const q of quotas) {
@@ -360,11 +376,12 @@ function renderQuotas(selected = selectedGates()) {
       const text = document.createElement("span");
       text.textContent = w.unavailable ? `${w.name}（已不可用）` : windowLabel(w);
       btn.append(input, text);
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (ev) => {
         if ($("quota-btn").disabled) return;
-        input.checked = !input.checked;
+        if (ev.target !== input) input.checked = !input.checked;
         btn.setAttribute("aria-selected", input.checked ? "true" : "false");
         paintQuotaBtn();
+        syncGates();
         refreshPreview();
       });
       box.append(btn);
@@ -388,11 +405,12 @@ function syncQuota() {
 }
 
 function canEdit(job) {
-  return job.status === "scheduled" || job.status === "waiting-quota";
+  return job.status === "pending-activation" || job.status === "scheduled" || job.status === "waiting-quota";
 }
 
 function syncGates() {
-  const { job, sessionMissing, saving } = state;
+  const { job, sessionMissing } = state;
+  const saving = state.saving || activatingJobs.size > 0;
   const locked = Boolean(job && (sessionMissing || !canEdit(job)));
   const config = $("config");
   config.disabled = locked || saving;
@@ -404,7 +422,7 @@ function syncGates() {
   const btn = $("plan");
   btn.textContent = job ? "保存并覆盖" : "排入计划";
   btn.hidden = locked;
-  btn.disabled = locked || saving || (!timed && !$("use-quota").checked);
+  btn.disabled = locked || saving || (!timed && !$("use-quota").checked) || Boolean(quotaValidation());
   $("exit-edit").hidden = !job;
   $("exit-edit").disabled = saving;
   const note = $("edit-state");
@@ -459,7 +477,7 @@ function restoreTiming(job) {
   const legacy = job && saved === undefined && job.fireAt > Date.parse(job.createdAt);
   $("use-when").checked = Boolean(saved || legacy);
   checkRadio("when", saved?.when === "clock" || legacy ? "clock" : "delay");
-  for (const [id, fallback] of [["h", 2], ["m", 0], ["s", 0]]) $(id).value = String(saved?.[id] ?? fallback);
+  for (const id of ["h", "m", "s"]) $(id).value = String(saved?.[id] ?? 0);
   $("at-date").value = "";
   if (legacy) setClock(new Date(job.fireAt));
   if (saved?.when === "clock") {
@@ -489,15 +507,13 @@ function formBody() {
   const use = $("use-quota").checked;
   const gates = use ? selectedGates() : [];
   const timing = timingFields();
-  const legacy = use && !gates.length && typeof state.job?.wait === "string";
   return {
     ...timing,
     agent: state.picked.agent,
     id: state.picked.id,
     jobId: state.job?.id,
     keepTime: Boolean(state.job && state.timingKey === JSON.stringify(timing)),
-    waitOn: use && !legacy,
-    wait: legacy ? state.job.wait : undefined,
+    waitOn: use,
     op: document.querySelector("input[name=op]:checked")?.value || "and",
     gates,
     target: document.querySelector("input[name=target]:checked")?.value || "",
@@ -529,10 +545,16 @@ function refreshPreview() {
     showFire(job.fireAt);
     return;
   }
+  const quotaError = quotaValidation();
+  if (quotaError) {
+    $("form-error").textContent = quotaError;
+    return;
+  }
   if (!$("use-when").checked && !$("use-quota").checked) return;
   const picked = state.picked;
   previewTimer = setTimeout(async () => {
     if (revision !== previewRevision || state.picked !== picked) return;
+    $("preview").textContent = previewLoading;
     const body = formBody();
     try {
       const view = await api("/api/preview", { method: "POST", body: JSON.stringify(body) });
@@ -559,7 +581,7 @@ function waitText(w) {
 }
 
 let selectionRevision = 0;
-async function openJob(job) {
+async function openJob(job, focusDetails = true) {
   const revision = ++selectionRevision;
   const matches = (s) => s.agent === job.agent && s.id === job.sessionId;
   let session = state.sessions.find(matches);
@@ -583,7 +605,7 @@ async function openJob(job) {
   renderAgentMenu();
   pick(session || { agent: job.agent, id: job.sessionId, title: job.title, cwd: job.cwd }, job, !session);
   $("sessions").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
-  $("picked-title").focus();
+  if (focusDetails) $("picked-title").focus();
 }
 
 function markJob() {
@@ -593,12 +615,55 @@ function markJob() {
 }
 
 const deletingJobs = new Set();
+const activatingJobs = new Set();
+
+function showSavedJob(job) {
+  ++jobsRevision;
+  state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)];
+  $("jobs-filter").value = "all";
+  state.jobsPage = 1;
+  renderJobs();
+  $("jobs").scrollTop = 0;
+  $("jobs").querySelector(".job-open")?.scrollIntoView({ block: "nearest" });
+}
+
+async function activateSavedJob(job) {
+  if (activatingJobs.has(job.id)) return;
+  activatingJobs.add(job.id);
+  showSavedJob(job);
+  syncGates();
+  try {
+    // The first frame renders the saved row; acknowledge only on the following frame.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const { job: active } = await api(`/api/jobs/${encodeURIComponent(job.id)}/activate`, {
+      method: "POST", body: JSON.stringify({ activation: job.activation }),
+    });
+    state.jobs = state.jobs.map((item) => item.id === job.id ? active : item);
+    if (state.job?.id === job.id) {
+      state.job = active;
+      renderPickedStatus();
+      if (!canEdit(active)) refreshPreview();
+    }
+    return active;
+  } catch (err) {
+    $("jobs-state").textContent = `启用未确认：${err.message}。请刷新查看状态；仍等待启用时可重试。`;
+    throw err;
+  } finally {
+    ++jobsRevision;
+    activatingJobs.delete(job.id);
+    // Preserve the error message while restoring retry controls.
+    const message = $("jobs-state").textContent;
+    renderJobs();
+    $("jobs-state").textContent = message;
+    syncGates();
+  }
+}
 
 function renderJobs() {
   const list = $("jobs");
   list.replaceChildren();
   const filter = $("jobs-filter").value;
-  const jobs = state.jobs.filter((job) => filter === "done" ? job.status === "done"
+  const jobs = [state.localSave, ...state.jobs].filter(Boolean).filter((job) => filter === "done" ? job.status === "done"
     : filter === "pending" ? job.status !== "done" : true);
   const size = Number($("jobs-page-size").value) || 10;
   const pages = Math.max(1, Math.ceil(jobs.length / size));
@@ -610,6 +675,24 @@ function renderJobs() {
   for (const job of jobs.slice((state.jobsPage - 1) * size, state.jobsPage * size)) {
     const li = document.createElement("li");
     li.className = "job";
+    if (job === state.localSave) {
+      const message = document.createElement("p");
+      message.setAttribute("role", "status");
+      message.textContent = job.error
+        ? `保存未确认 · ${job.title}：${job.error}。重试将核对同一请求。`
+        : `正在保存（尚未确认入队） · ${job.title}`;
+      li.append(message);
+      if (job.error) {
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.textContent = "重试保存";
+        retry.disabled = state.saving;
+        retry.addEventListener("click", job.retry);
+        li.append(retry);
+      }
+      list.append(li);
+      continue;
+    }
     const title = document.createElement("strong");
     title.className = "job-title";
     const titleText = document.createElement("span");
@@ -644,7 +727,16 @@ function renderJobs() {
     }
     const actions = document.createElement("div");
     actions.className = "job-actions";
-    if (job.status === "scheduled" || job.status === "waiting-quota" || job.status === "running") {
+    if (job.status === "pending-activation") {
+      const activate = document.createElement("button");
+      activate.type = "button";
+      activate.className = "ghost job-activate";
+      activate.textContent = "启用计划";
+      activate.disabled = activatingJobs.has(job.id);
+      activate.addEventListener("click", () => activateSavedJob(job).catch(() => {}));
+      actions.append(activate);
+    }
+    if (canEdit(job) || job.status === "running") {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "ghost job-cancel";
@@ -707,6 +799,7 @@ function renderJobs() {
 
 let jobsRevision = 0;
 async function loadJobs() {
+  if (state.saving || activatingJobs.size) return;
   const revision = ++jobsRevision;
   try {
     const { jobs = [] } = await api("/api/jobs");
@@ -734,7 +827,12 @@ async function loadJobs() {
   }
 }
 
+let allRevision = 0;
 async function loadAll() {
+  const revision = ++allRevision;
+  state.quotaLoading = true;
+  syncGates();
+  refreshPreview();
   $("list-state").textContent = "正在读取会话…";
   try {
     const [sessions, agents, quotas] = await Promise.all([
@@ -742,10 +840,12 @@ async function loadAll() {
       api("/api/agents").catch(() => ({ agents: [] })),
       api("/api/quotas").catch((err) => ({ quotas: [], error: err.message })),
     ]);
+    if (revision !== allRevision) return;
     state.sessions = sessions.sessions || [];
     state.agents = agents.agents || [];
     state.quotas = quotas.quotas || [];
     state.quotaError = quotas.error || "";
+    state.quotaLoading = false;
     const ranked = counts();
     if (!ranked.some(([id]) => id === state.agent)) state.agent = ranked[0]?.[0] || "";
     $("list-state").textContent = state.sessions.length ? "" : "magpie sessions 没有返回会话。";
@@ -758,8 +858,53 @@ async function loadAll() {
       if (still) pick(still);
     }
   } catch (err) {
+    if (revision !== allRevision) return;
     $("list-state").textContent = err.message;
+    state.quotaError = err.message;
+  } finally {
+    if (revision === allRevision) {
+      state.quotaLoading = false;
+      syncGates();
+      refreshPreview();
+    }
   }
+}
+
+for (const [id, selector] of [["sessions", ".session"], ["jobs", ".job-open"]]) {
+  $(id).addEventListener("keydown", (ev) => {
+    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp") return;
+    if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+    const button = ev.target.closest(selector);
+    if (!button) return;
+    const items = [...$(id).querySelectorAll(selector)];
+    const index = items.indexOf(button);
+    if (index < 0) return;
+    ev.preventDefault();
+    const next = Math.max(0, Math.min(items.length - 1, index + (ev.key === "ArrowDown" ? 1 : -1)));
+    if (next === index) return;
+    if (id === "sessions") {
+      items[next].click();
+      $(id).querySelectorAll(selector)[next]?.focus();
+    } else {
+      items[next].focus();
+      const job = state.jobs.find((j) => j.id === items[next].dataset.id);
+      if (job) openJob(job, false);
+    }
+  });
+}
+
+for (const id of ["h", "m", "s"]) {
+  const input = $(id);
+  const normalize = () => {
+    if (input.value === "" || !Number.isFinite(Number(input.value)) || Number(input.value) < 0) input.value = "0";
+  };
+  input.addEventListener("input", normalize);
+  input.addEventListener("blur", () => {
+    normalize();
+    input.value = String(Math.floor(Number(input.value)));
+    showFire();
+    refreshPreview();
+  });
 }
 
 $("q").addEventListener("input", () => {
@@ -835,32 +980,55 @@ $("form").addEventListener("change", (ev) => {
 });
 $("form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  syncGates();
+  const error = quotaValidation();
+  if (error) $("form-error").textContent = error;
   if ($("plan").disabled) return;
-  const revision = selectionRevision;
-  const job = state.job;
+  const body = { ...formBody(), requestId: crypto.randomUUID() };
+  await savePlan(body, state.job, selectionRevision, state.picked.title || state.picked.id);
+});
+
+async function savePlan(body, job, revision, title) {
+  if (state.saving) return;
   state.saving = true;
+  state.localSave = { title, retry: () => savePlan(body, job, revision, title) };
+  ++jobsRevision;
+  $("jobs-filter").value = "all";
+  state.jobsPage = 1;
+  renderJobs();
+  $("jobs").scrollTop = 0;
   syncGates();
   clearTimeout(previewTimer);
   previewRevision++;
   $("form-error").textContent = "";
   $("save-state").hidden = true;
   try {
+    // Paint the honest local placeholder before any backend validation starts.
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const path = job ? `/api/jobs/${encodeURIComponent(job.id)}` : "/api/jobs";
-    const { job: saved } = await api(path, { method: "POST", body: JSON.stringify(formBody()) });
+    const { job: saved } = await api(path, { method: "POST", body: JSON.stringify(body) });
+    state.localSave = null;
     if (revision === selectionRevision) {
-      if (job) pick(state.picked, saved);
-      $("save-state").textContent = job ? "已覆盖此计划。" : "已排入计划。";
+      pick(state.picked, saved);
+      revision = selectionRevision;
+      $("save-state").textContent = "计划已保存，等待启用。";
       $("save-state").hidden = false;
       $("save-state").focus();
     }
-    await loadJobs();
+    await activateSavedJob(saved);
+    if (revision === selectionRevision) $("save-state").textContent = job ? "已覆盖并启用此计划。" : "已排入计划。";
   } catch (err) {
+    if (state.localSave) {
+      state.localSave.error = err.message;
+      renderJobs();
+    }
     if (revision === selectionRevision) $("form-error").textContent = err.message;
   } finally {
     state.saving = false;
+    if (state.localSave) renderJobs();
     syncGates();
   }
-});
+}
 
 syncWhen();
 showFire();

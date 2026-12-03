@@ -14,6 +14,8 @@ function chosenPort(options) {
 export default {
   id: "magpie-schedule-resume",
   async server(_input, options) {
+    // Queries launched by this plugin must not start another scheduler or wait for ownership.
+    if (process.env.MAGPIE_SCHEDULE_RESUME_CLIENT === "1") return {};
     if (!globalThis[key]) {
       const port = chosenPort(options);
       globalThis[key] = startServer({ port }).then(

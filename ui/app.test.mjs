@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 import test from "node:test";
-import { argsHelp, clockMillis, delaySeconds } from "../lib/schedule.mjs";
+import { argsHelp, carryNote, localTimestamp, planPreview } from "../lib/schedule.mjs";
 
 function page() {
   const elements = new Map();
@@ -34,7 +34,7 @@ function page() {
   const requests = [];
   let timerId = 0;
   const context = vm.createContext({
-    argsHelp, clockMillis, delaySeconds, URLSearchParams, URL, location: { search: "" },
+    argsHelp, carryNote, localTimestamp, planPreview, URLSearchParams, URL, location: { search: "" },
     window: { confirm: () => { throw new Error("sandbox blocks native confirm"); } },
     document: {
       createElement: makeElement,
@@ -184,7 +184,7 @@ test("picked status follows polling without losing edits and clears on exit", as
     pick({ agent: 'claude', id: 'source' }, { id: 'one', status: 'scheduled', preview: 'resume' });`);
   assert.equal(p.element("picked-status").children[0].alt, "等待时刻");
   assert.equal(p.element("picked-icon").children[0].src, "/icons/claude.svg");
-  assert.equal(p.element("cmd-label").textContent, "计划命令:");
+  assert.equal(p.element("cmd-label").textContent, "计划");
   p.element("args").value = "--unsaved";
   for (const status of ["waiting-quota", "done", "failed", "cancelled"]) {
     const loading = p.evaluate("loadJobs()");
@@ -274,7 +274,7 @@ test("late preview successes and errors cannot overwrite the current target", as
     if (failOld) p.requests[0].reject(new Error("stale error"));
     else p.requests[0].resolve({ command: "stale command", fireError: "stale error" });
     await old;
-    assert.equal(p.element("preview").textContent, "codex resume '--test' 'value' sid");
+    assert.equal(p.element("preview").textContent, "将执行 codex resume '--test' 'value' sid");
     assert.equal(p.element("preview").hidden, false);
     assert.equal(p.element("form-error").textContent, " ");
   }
@@ -346,12 +346,61 @@ test("finished plan details retain the saved command despite an old preview", as
   p.evaluate("pick(state.picked, { id: 'one', status: 'done', command: 'saved command', preview: 'saved preview' })");
   p.requests[0].resolve({ command: "stale" });
   await old;
-  assert.equal(p.element("preview").textContent, "saved command");
+  assert.equal(p.element("preview").textContent, "将执行 saved command");
   assert.equal(p.element("preview").hidden, false);
   p.evaluate("pick(state.picked, { id: 'one', status: 'cancelled', preview: 'saved preview' })");
-  assert.equal(p.element("preview").textContent, "saved preview");
+  assert.equal(p.element("preview").textContent, "将执行 saved preview");
+  p.evaluate(`pick(state.picked, { id: 'legacy', status: 'done', command: 'saved command', carry: true,
+    wait: 'codex/account', fireAt: new Date(2026, 10, 4, 15, 6, 7).getTime(), createdAt: '2026-11-01T00:00:00Z' })`);
+  assert.match(p.element("preview").textContent, /2026-11-04 15:06:07/);
+  assert.match(p.element("preview").textContent, /magpie quota wait 'codex\/account' --quiet 完成后/);
+  assert.match(p.element("preview").textContent, /将执行 saved command/);
+  assert.equal(p.element("preview-note").textContent, carryNote);
+  assert.equal(p.requests.length, 1);
   p.evaluate("pick(state.picked, { id: 'one', status: 'failed' })");
   assert.equal(p.element("preview").textContent, "-");
+});
+
+test("preview shares server time and reserves notes across conversion, loading and errors", async () => {
+  const p = page();
+  const fireAt = new Date(2026, 10, 4, 15, 6, 7).getTime();
+  for (const carry of [true, false]) {
+    p.refresh();
+    assert.equal(p.element("preview-note").hidden, false);
+    assert.equal(p.element("preview-notes").dataset.reserve, carryNote);
+    const pending = p.fire();
+    p.requests.at(-1).resolve({ command: "resume", carry, note: carry ? carryNote : "", fireAt });
+    await pending;
+    assert.match(p.element("preview").textContent, /2026-11-04 15:06:07/);
+    assert.equal(p.element("fire-line").textContent, "2026-11-04 15:06:07 开始");
+    assert.equal(p.element("preview-note").textContent, carry ? carryNote : "");
+  }
+  p.refresh();
+  const pending = p.fire();
+  p.requests.at(-1).reject(new Error("offline"));
+  await pending;
+  assert.equal(p.element("preview-note").hidden, false);
+  assert.equal(p.element("preview-notes").dataset.reserve, carryNote);
+});
+
+test("plan description orders time, real quota checks, conversion and launch", () => {
+  const fireAt = new Date(2026, 10, 4, 15, 6, 7).getTime();
+  const base = { command: "codex resume saved", fireAt, timed: true };
+  assert.equal(planPreview(base), "在 2026-11-04 15:06:07（本地时间）之后\n将执行 codex resume saved");
+  for (const op of ["and", "or"]) {
+    const wait = { op, gates: [{ account: "codex/a", window: "Weekly" }, { account: "codex/b", window: "5 hours" }] };
+    const text = planPreview({ ...base, wait, carry: true });
+    assert.ok(text.indexOf("2026-11-04") < text.indexOf("magpie quota --json"));
+    assert.match(text, new RegExp(op === "or" ? "任一.*OR" : "全部.*AND"));
+    assert.match(text, /codex\/a \/ Weekly、codex\/b \/ 5 hours/);
+    assert.ok(text.indexOf("额度满足之后") < text.indexOf("转换"));
+    assert.ok(text.indexOf("转换") < text.indexOf("将执行"));
+    assert.doesNotMatch(text, /quota wait/);
+    assert.doesNotMatch(planPreview({ ...base, timed: false, wait }), /本地时间/);
+  }
+  assert.equal(planPreview({ command: "saved", wait: "a'b" }), "magpie quota wait 'a'\\''b' --quiet 完成后\n将执行 saved");
+  assert.equal(planPreview({}), "-");
+  assert.match(planPreview({ carry: true }), /将执行 转换返回的启动命令/);
 });
 
 test("markup and styles keep preview visible, primary exit and compact touch actions", () => {
@@ -366,4 +415,8 @@ test("markup and styles keep preview visible, primary exit and compact touch act
   assert.match(css, /button\.ghost \{\s+min-height: 44px/);
   assert.match(css, /\.job-cancel \{[^}]*justify-self: start/);
   assert.match(css, /\.job-delete \{[^}]*justify-self: end/);
+  assert.match(css, /\.form-actions \{[^}]*flex-wrap: wrap; gap: 10px/);
+  assert.match(css, /\.job-actions button::before \{[^}]*inset: 6px 0/);
+  assert.match(css, /#preview-notes::before \{ content: attr\(data-reserve\); visibility: hidden/);
+  assert.match(html, /<p id="preview-note"><\/p>/);
 });

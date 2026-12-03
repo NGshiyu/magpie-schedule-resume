@@ -119,13 +119,15 @@
           </label>
         </section>
         </fieldset>
-        <p id="cmd-label" class="secondary">将执行</p>
+        <p id="cmd-label" class="secondary">计划</p>
         <pre id="preview" class="preview">-</pre>
-        <p id="preview-note" class="secondary" hidden></p>
+        <div id="preview-notes" class="secondary"><p id="preview-note"></p></div>
         <p id="form-error" class="error" role="alert"></p>
         <p id="save-state" role="status" tabindex="-1" hidden></p>
-        <button type="submit" id="plan" disabled>排入计划</button>
-        <button type="button" class="primary" id="exit-edit" hidden>退出计划详情</button>
+        <div class="form-actions">
+          <button type="submit" id="plan" disabled>排入计划</button>
+          <button type="button" class="primary" id="exit-edit" hidden>退出计划详情</button>
+        </div>
       </form>
     </main>
     <aside class="panel plans" aria-labelledby="plans-title">

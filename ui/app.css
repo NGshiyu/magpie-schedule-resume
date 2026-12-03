@@ -431,6 +431,12 @@ hr {
   background: color-mix(in srgb, CanvasText 6%, transparent);
 }
 
+/* Reserve the wrapped conversion note even during loading or direct resume. */
+#preview-notes { display: grid; margin: 8px 0; overflow-wrap: anywhere; }
+#preview-notes::before { content: attr(data-reserve); visibility: hidden; }
+#preview-notes::before, #preview-note { grid-area: 1 / 1; margin: 0; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+
 .error { color: var(--red); min-height: 1.2em; }
 
 .plans {
@@ -471,7 +477,9 @@ hr {
 
 /* Stable action columns keep deletion on the right after cancellation. */
 .job-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
-.job-actions button { display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--line); padding: 6px; }
+.job-actions button { position: relative; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; border: 0; padding: 6px; }
+/* A 32px outline sits inside each non-overlapping 44px touch target. */
+.job-actions button::before { content: ""; position: absolute; inset: 6px 0; border: 1px solid var(--line); border-radius: 8px; pointer-events: none; }
 .job-cancel { grid-column: 1; justify-self: start; }
 .job-delete { grid-column: 2; justify-self: end; }
 /* Icon colors encode warning versus destructive action; labels remain neutral for theme contrast. */

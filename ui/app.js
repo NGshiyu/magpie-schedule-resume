@@ -1,4 +1,4 @@
-import { argsHelp, clockMillis, delaySeconds } from "/schedule.mjs";
+import { argsHelp, carryNote, localTimestamp, planPreview } from "/schedule.mjs";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -480,20 +480,9 @@ function restoreJobFields(job) {
   $("prompt").value = job?.prompt || "";
 }
 
-function showFire() {
-  const timing = timingFields();
-  const line = $("fire-line");
-  line.textContent = " ";
-  if (timing.when === "none") return;
-  try {
-    const t = state.job && state.timingKey === JSON.stringify(timing) ? state.job.fireAt
-      : timing.when === "clock" ? clockMillis(timing.date, timing.hour, timing.minute, timing.ap)
-        : Date.now() + delaySeconds(timing.h, timing.m, timing.s) * 1000;
-    const date = new Date(t);
-    line.textContent = Number.isFinite(date.getTime()) ? `${date.toLocaleString()} 开始` : "定时无效";
-  } catch (err) {
-    line.textContent = err.message;
-  }
+function showFire(fireAt, error = "") {
+  const date = localTimestamp(fireAt);
+  $("fire-line").textContent = $("use-when").checked ? error || (date ? `${date} 开始` : " ") : " ";
 }
 
 function formBody() {
@@ -523,7 +512,10 @@ function refreshPreview() {
   clearTimeout(previewTimer);
   const revision = ++previewRevision;
   $("preview").textContent = "-";
-  $("preview-note").hidden = true;
+  $("cmd-label").textContent = "计划";
+  $("preview-note").textContent = "";
+  $("preview-notes").dataset.reserve = carryNote;
+  showFire();
   $("form-error").textContent = " ";
   if (!state.picked) return;
   const target = document.querySelector("input[name=target]:checked")?.value || state.picked.agent;
@@ -531,11 +523,12 @@ function refreshPreview() {
   $("args-hint").textContent = help.hint;
   $("args").placeholder = help.placeholder;
   if (state.job && (state.sessionMissing || !canEdit(state.job))) {
-    $("preview").textContent = state.job.command || state.job.preview || "-";
-    $("cmd-label").textContent = "计划命令:";
+    const job = state.job;
+    $("preview").textContent = planPreview({ ...job, command: job.command || job.preview, timed: $("use-when").checked });
+    $("preview-note").textContent = job.carry ? carryNote : job.note || "";
+    showFire(job.fireAt);
     return;
   }
-  $("cmd-label").textContent = state.job ? "计划命令:" : "将执行";
   if (!$("use-when").checked && !$("use-quota").checked) return;
   const picked = state.picked;
   previewTimer = setTimeout(async () => {
@@ -544,15 +537,14 @@ function refreshPreview() {
     try {
       const view = await api("/api/preview", { method: "POST", body: JSON.stringify(body) });
       if (revision !== previewRevision || state.picked !== picked) return;
-      const command = view.fireError ? "" : view.command || "";
-      $("preview").textContent = command || "-";
+      $("preview").textContent = view.fireError ? "-" : planPreview({ ...view, timed: body.when !== "none" });
       $("preview-note").textContent = view.note || "";
-      $("preview-note").hidden = !$("preview-note").textContent;
+      showFire(view.fireAt, view.fireError);
       $("form-error").textContent = view.fireError || " ";
     } catch (err) {
       if (revision !== previewRevision || state.picked !== picked) return;
       $("preview").textContent = "-";
-      $("preview-note").hidden = true;
+      $("preview-note").textContent = "";
       $("form-error").textContent = err.message || " ";
     }
   }, 250);

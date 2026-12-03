@@ -24,6 +24,7 @@ if (params.get("theme") === "dark" || params.get("theme") === "light") {
   document.documentElement.dataset.theme = params.get("theme");
 }
 
+let authReloading = false;
 async function api(path, opts) {
   const res = await fetch(path, {
     ...opts,
@@ -36,11 +37,16 @@ async function api(path, opts) {
   const body = await res.json().catch(() => ({}));
   if (res.ok) return body;
   // 口令在进程启动时签发。开着的旧页面拿不到新口令，只重载一次。
-  const here = new URL(location.href);
-  if (res.status === 403 && body.error === "口令不对" && here.searchParams.get("sr") !== "1") {
-    here.searchParams.set("sr", "1");
-    location.replace(here);
-    return new Promise(() => {});
+  // URL 仅记口令摘要；同口令不循环重载，新口令允许下次重启恢复。
+  if (res.status === 403 && body.error === "口令不对" && !authReloading) {
+    authReloading = true;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(globalThis.__SR_TOKEN || ""));
+    const fingerprint = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+    const here = new URL(location.href);
+    if (here.searchParams.get("sr") !== fingerprint) {
+      here.searchParams.set("sr", fingerprint);
+      location.replace(here);
+    }
   }
   throw new Error(body.error || `HTTP ${res.status}`);
 }
@@ -204,7 +210,12 @@ function renderSessions() {
     title.textContent = s.title || "（无标题）";
     if (s.title) title.title = s.title;
     btn.append(id, title);
-    btn.addEventListener("click", () => pick(s));
+    btn.addEventListener("click", () => {
+      pick(s);
+      const selected = box.querySelector('[aria-pressed="true"]');
+      selected?.focus({ preventScroll: true });
+      selected?.scrollIntoView({ block: "nearest" });
+    });
     box.append(btn);
   }
 }
@@ -581,7 +592,7 @@ function waitText(w) {
 }
 
 let selectionRevision = 0;
-async function openJob(job, focusDetails = true) {
+async function openJob(job) {
   const revision = ++selectionRevision;
   const matches = (s) => s.agent === job.agent && s.id === job.sessionId;
   let session = state.sessions.find(matches);
@@ -605,7 +616,6 @@ async function openJob(job, focusDetails = true) {
   renderAgentMenu();
   pick(session || { agent: job.agent, id: job.sessionId, title: job.title, cwd: job.cwd }, job, !session);
   $("sessions").querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
-  if (focusDetails) $("picked-title").focus();
 }
 
 function markJob() {
@@ -661,6 +671,7 @@ async function activateSavedJob(job) {
 
 function renderJobs() {
   const list = $("jobs");
+  const focusedId = document.activeElement?.closest(".job-open")?.dataset.id;
   list.replaceChildren();
   const filter = $("jobs-filter").value;
   const jobs = [state.localSave, ...state.jobs].filter(Boolean).filter((job) => filter === "done" ? job.status === "done"
@@ -710,7 +721,11 @@ function renderJobs() {
     open.type = "button";
     open.className = "session job-open";
     open.dataset.id = job.id;
-    open.addEventListener("click", () => openJob(job));
+    open.addEventListener("click", () => {
+      open.focus({ preventScroll: true });
+      open.scrollIntoView({ block: "nearest" });
+      return openJob(job);
+    });
     open.append(title, meta);
     li.append(open);
     if (job.preview || job.command) {
@@ -793,6 +808,7 @@ function renderJobs() {
     actions.append(remove);
     li.append(actions);
     list.append(li);
+    if (job.id === focusedId) open.focus({ preventScroll: true });
   }
   markJob();
 }
@@ -882,14 +898,7 @@ for (const [id, selector] of [["sessions", ".session"], ["jobs", ".job-open"]]) 
     ev.preventDefault();
     const next = Math.max(0, Math.min(items.length - 1, index + (ev.key === "ArrowDown" ? 1 : -1)));
     if (next === index) return;
-    if (id === "sessions") {
-      items[next].click();
-      $(id).querySelectorAll(selector)[next]?.focus();
-    } else {
-      items[next].focus();
-      const job = state.jobs.find((j) => j.id === items[next].dataset.id);
-      if (job) openJob(job, false);
-    }
+    items[next].click();
   });
 }
 

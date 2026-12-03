@@ -5,7 +5,7 @@ import vm from "node:vm";
 import test from "node:test";
 import { argsHelp, carryNote, localTimestamp, planPreview, previewLoading } from "../lib/schedule.mjs";
 
-function page() {
+function page({ token = "old-token", href = "http://127.0.0.1:3488/?theme=light" } = {}) {
   const elements = new Map();
   const formHandlers = new Map();
   let focused;
@@ -16,7 +16,7 @@ function page() {
     replaceChildren(...children) { this.children = []; this.append(...children); },
     attributes: {},
     setAttribute(name, value) { this.attributes[name] = value; },
-    focus() { focused = this; }, scrollIntoView() {},
+    focus() { focused = this; }, scrollIntoView(options) { this.scrolled = options; },
     click() { return this.handlers.click?.({ target: this }); },
     matches(selector) {
       if (selector.startsWith(".")) return (this.className || "").split(" ").includes(selector.slice(1));
@@ -49,11 +49,15 @@ function page() {
   const requests = [];
   const frames = [];
   let timerId = 0;
+  const navigations = [];
   const context = vm.createContext({
-    crypto: webcrypto,
-    argsHelp, carryNote, localTimestamp, planPreview, previewLoading, URLSearchParams, URL, location: { search: "" },
+    crypto: webcrypto, TextEncoder, __SR_TOKEN: token,
+    argsHelp, carryNote, localTimestamp, planPreview, previewLoading, URLSearchParams, URL,
+    location: { href, search: new URL(href).search, replace(url) { navigations.push(String(url)); } },
     window: { confirm: () => { throw new Error("sandbox blocks native confirm"); } },
     document: {
+      documentElement: { dataset: {} },
+      get activeElement() { return focused; },
       createElement: makeElement,
       getElementById: element, addEventListener() {},
       querySelector(selector) {
@@ -69,7 +73,7 @@ function page() {
     fetch(path, options) {
       return new Promise((resolve, reject) => requests.push({
         path, method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined, reject,
-        resolve: (body) => resolve({ ok: true, json: async () => body }),
+        resolve: (body, status = 200) => resolve({ ok: status >= 200 && status < 300, status, json: async () => body }),
       }));
     },
   });
@@ -81,7 +85,7 @@ function page() {
   element("args").value = "--test value";
   element("use-when").checked = true;
   return {
-    element, requests, focused: () => focused,
+    element, requests, navigations, focused: () => focused,
     frame: () => frames.shift()(),
     evaluate: (script) => vm.runInContext(script, context),
     refresh: () => vm.runInContext("refreshPreview()", context),
@@ -599,7 +603,11 @@ test("list arrows select adjacent rows, retain focus, and ignore unrelated contr
       list.handlers.keydown({ target, key: name, preventDefault() { prevented = true; } });
       return prevented;
     };
-    assert.equal(key(list.querySelectorAll(selector)[0], "ArrowDown"), true);
+    const first = list.querySelectorAll(selector)[0];
+    await first.click();
+    assert.equal(p.focused(), list.querySelectorAll(selector)[0], "click keeps focus in its column");
+    assert.equal(p.focused().scrolled.block, "nearest");
+    assert.equal(key(p.focused(), "ArrowDown"), true);
     assert.equal(p.evaluate(id === "jobs" ? "state.job.id" : "state.picked.id"), "b");
     assert.equal(p.focused(), list.querySelectorAll(selector)[1]);
     key(p.focused(), "ArrowUp");
@@ -610,6 +618,45 @@ test("list arrows select adjacent rows, retain focus, and ignore unrelated contr
     if (id === "jobs") assert.equal(key(list.querySelectorAll(".job-delete")[0], "ArrowDown"), false);
   }
   assert.equal(p.requests.length, 0);
+});
+
+test("token reload recovers successive restarts, coalesces failures and never replays writes", async () => {
+  let href = "http://127.0.0.1:3488/?theme=dark&sr=1#plans";
+  for (const token of ["generation-one", "generation-two", "generation-three"]) {
+    const p = page({ token, href });
+    const calls = [p.evaluate('api("/api/jobs", { method: "POST", body: "{}" })'), p.evaluate('api("/api/jobs")')];
+    const checked = calls.map(call => assert.rejects(call, /口令不对/));
+    p.requests.forEach(request => request.resolve({ error: "口令不对" }, 403));
+    await Promise.all(checked);
+    assert.equal(p.requests.length, 2, "POST is never replayed");
+    assert.equal(p.navigations.length, 1);
+    href = p.navigations[0];
+    assert.equal(new URL(href).searchParams.get("theme"), "dark");
+    assert.equal(new URL(href).hash, "#plans");
+    assert.ok(!href.includes(token));
+    const stale = page({ token, href });
+    const rejected = assert.rejects(stale.evaluate('api("/api/jobs")'), /口令不对/);
+    stale.requests[0].resolve({ error: "口令不对" }, 403);
+    await rejected;
+    assert.equal(stale.navigations.length, 0, "same token cannot reload forever");
+  }
+  const p = page();
+  const forbidden = assert.rejects(p.evaluate('api("/api/jobs")'), /只接受本机页面/);
+  p.requests[0].resolve({ error: "只接受本机页面" }, 403);
+  await forbidden;
+  assert.equal(p.navigations.length, 0);
+});
+
+test("plan polling retains list focus; late lookups do not steal form focus", async () => {
+  const p = page();
+  p.evaluate(`state.jobs = [{ id: 'one', agent: 'claude', sessionId: 'missing', status: 'scheduled' }]; renderJobs();`);
+  const opening = p.element("jobs").querySelector(".job-open").click();
+  p.evaluate("renderJobs()");
+  assert.equal(p.focused(), p.element("jobs").querySelector(".job-open"));
+  p.element("prompt").focus();
+  p.requests[0].resolve({ sessions: [] });
+  await opening;
+  assert.equal(p.focused(), p.element("prompt"));
 });
 
 test("quota validation blocks loading, failures, stale gates and legacy saves", async () => {

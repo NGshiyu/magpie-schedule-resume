@@ -47,13 +47,14 @@
       </section>
       <form id="form" class="panel" hidden>
         <header class="picked">
-          <h2 class="picked-head" id="picked-title" tabindex="-1"><span id="picked-icon"></span><span id="picked-text"></span></h2>
+          <h2 class="picked-head" id="picked-title" tabindex="-1"><span id="picked-status" hidden></span><span id="picked-icon"></span><span id="picked-text"></span></h2>
           <p id="picked-name" class="secondary"></p>
           <p id="picked-dir"></p>
         </header>
         <p id="edit-state" class="secondary" role="status" hidden></p>
         <fieldset id="config" aria-label="计划配置">
         <hr>
+        <div class="conditions">
         <section class="block">
           <h2><label class="check head"><input id="use-quota" type="checkbox"> 等待额度</label></h2>
           <div id="quota-box" data-off="true">
@@ -67,7 +68,6 @@
             </div>
           </div>
         </section>
-        <hr>
         <section class="block">
           <h2><label class="check head"><input id="use-when" type="checkbox"> 定时执行</label></h2>
           <div id="when-box" data-off="true">
@@ -96,11 +96,12 @@
             <p id="fire-line" class="secondary" role="status"></p>
           </div>
         </section>
+        </div>
         <hr>
         <section class="block">
           <h2>接管Agent</h2>
           <div id="agents"></div>
-          <p class="secondary"><span class="live" aria-hidden="true"></span>是原会话使用的智能体。选它会恢复原会话。选其他智能体，会从此会话新建一个由它接管的会话。</p>
+          <p id="agents-hint" class="secondary"><span class="live" aria-hidden="true"></span>绿点标记原会话 Agent，选择后恢复原会话；其他 Agent 新建接管会话。禁用项当前不可接管。</p>
         </section>
         <hr>
         <section class="block">
@@ -118,24 +119,24 @@
           </label>
         </section>
         </fieldset>
-        <p id="cmd-label" class="secondary" hidden>将执行</p>
-        <pre id="preview" class="preview" hidden></pre>
+        <p id="cmd-label" class="secondary">将执行</p>
+        <pre id="preview" class="preview">-</pre>
         <p id="preview-note" class="secondary" hidden></p>
         <p id="form-error" class="error" role="alert"></p>
         <p id="save-state" role="status" tabindex="-1" hidden></p>
         <button type="submit" id="plan" disabled>排入计划</button>
-        <button type="button" class="ghost" id="exit-edit" hidden>退出计划详情</button>
+        <button type="button" class="primary" id="exit-edit" hidden>退出计划详情</button>
       </form>
     </main>
     <aside class="panel plans" aria-labelledby="plans-title">
-      <h2 id="plans-title">已有计划</h2>
-      <label class="field">筛选计划
-        <select id="jobs-filter">
+      <header class="plans-head">
+        <h2 id="plans-title">已有计划</h2>
+        <select id="jobs-filter" aria-label="筛选计划">
           <option value="all">全部</option>
           <option value="pending">未执行</option>
           <option value="done">已执行</option>
         </select>
-      </label>
+      </header>
       <div class="list-bar">
         <p id="jobs-state" role="status">正在读取计划…</p>
         <label class="page-size">每页

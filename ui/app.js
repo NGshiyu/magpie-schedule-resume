@@ -208,9 +208,35 @@ function renderSessions() {
   }
 }
 
+const statusLabels = {
+  scheduled: "等待时刻", "waiting-quota": "等待额度", running: "正在打开",
+  done: "已打开终端", failed: "失败", cancelled: "已取消",
+};
+
+function statusIcon(status) {
+  const img = document.createElement("img");
+  img.src = status === "done" ? "/status-done.svg"
+    : status === "cancelled" ? "/status-cancelled.svg"
+    : status === "failed" ? "/status-failed.svg" : "/status-clock.svg";
+  img.alt = "";
+  return img;
+}
+
+function renderPickedStatus() {
+  const box = $("picked-status");
+  box.replaceChildren();
+  box.hidden = !state.job;
+  if (state.job) {
+    const img = statusIcon(state.job.status);
+    img.alt = statusLabels[state.job.status] || state.job.status;
+    box.append(img);
+  }
+}
+
 function clearPick() {
   if (state.job) restoreJobFields(null);
   state.job = state.picked = null;
+  renderPickedStatus();
   $("form").hidden = true;
   $("empty").hidden = false;
   markJob();
@@ -227,6 +253,7 @@ function pick(s, job = null, missing = false) {
   $("save-state").hidden = true;
   $("empty").hidden = true;
   $("form").hidden = false;
+  renderPickedStatus();
   $("picked-icon").replaceChildren(iconEl(s.agent, false));
   $("picked-text").textContent = `${official(s.agent)} · ${s.id}`;
   $("picked-name").textContent = s.title || "（无标题）";
@@ -248,15 +275,17 @@ function pick(s, job = null, missing = false) {
     input.value = c.value;
     input.checked = c.value === (job?.target || "");
     input.disabled = Boolean(c.unavailable);
+    input.setAttribute("aria-label", `${official(c.agent)}${!c.value ? "，原会话智能体" : ""}${c.unavailable ? "，不可接管" : ""}`);
+    input.setAttribute("aria-describedby", "agents-hint");
     if (!c.value) {
       const dot = document.createElement("span");
       dot.className = "live";
-      dot.title = "原会话";
+      dot.setAttribute("aria-hidden", "true");
       label.append(dot);
     }
     const name = document.createElement("span");
     name.className = "agent-name";
-    name.textContent = `${official(c.agent)}${!c.value ? "（原会话）" : ""}${c.unavailable ? "（不可接管）" : ""}`;
+    name.textContent = official(c.agent);
     label.append(input, iconEl(c.agent, false), name);
     agents.append(label);
   }
@@ -493,21 +522,21 @@ let previewRevision = 0;
 function refreshPreview() {
   clearTimeout(previewTimer);
   const revision = ++previewRevision;
-  $("preview").hidden = true;
-  $("cmd-label").hidden = true;
+  $("preview").textContent = "-";
   $("preview-note").hidden = true;
+  $("form-error").textContent = " ";
   if (!state.picked) return;
   const target = document.querySelector("input[name=target]:checked")?.value || state.picked.agent;
   const help = argsHelp(target);
   $("args-hint").textContent = help.hint;
   $("args").placeholder = help.placeholder;
   if (state.job && (state.sessionMissing || !canEdit(state.job))) {
-    $("preview").textContent = state.job.command || state.job.preview || "";
-    $("cmd-label").textContent = "计划命令";
-    $("preview").hidden = $("cmd-label").hidden = !$("preview").textContent;
+    $("preview").textContent = state.job.command || state.job.preview || "-";
+    $("cmd-label").textContent = "计划命令:";
     return;
   }
-  $("cmd-label").textContent = "将执行";
+  $("cmd-label").textContent = state.job ? "计划命令:" : "将执行";
+  if (!$("use-when").checked && !$("use-quota").checked) return;
   const picked = state.picked;
   previewTimer = setTimeout(async () => {
     if (revision !== previewRevision || state.picked !== picked) return;
@@ -515,18 +544,14 @@ function refreshPreview() {
     try {
       const view = await api("/api/preview", { method: "POST", body: JSON.stringify(body) });
       if (revision !== previewRevision || state.picked !== picked) return;
-      const command = view.command || "";
-      $("preview").textContent = command || view.note || "";
-      const show = Boolean($("preview").textContent);
-      $("preview").hidden = !show;
-      $("cmd-label").hidden = !show;
-      $("preview-note").textContent = command && view.note ? view.note : "";
+      const command = view.fireError ? "" : view.command || "";
+      $("preview").textContent = command || "-";
+      $("preview-note").textContent = view.note || "";
       $("preview-note").hidden = !$("preview-note").textContent;
       $("form-error").textContent = view.fireError || " ";
     } catch (err) {
       if (revision !== previewRevision || state.picked !== picked) return;
-      $("preview").hidden = true;
-      $("cmd-label").hidden = true;
+      $("preview").textContent = "-";
       $("preview-note").hidden = true;
       $("form-error").textContent = err.message || " ";
     }
@@ -575,6 +600,8 @@ function markJob() {
   }
 }
 
+const deletingJobs = new Set();
+
 function renderJobs() {
   const list = $("jobs");
   list.replaceChildren();
@@ -588,25 +615,15 @@ function renderJobs() {
   $("jobs-page").textContent = `${state.jobsPage}/${pages}`;
   $("jobs-prev").disabled = state.jobsPage === 1;
   $("jobs-next").disabled = state.jobsPage === pages;
-  const label = {
-    scheduled: "等待时刻",
-    "waiting-quota": "等待额度",
-    running: "正在打开",
-    done: "已打开终端",
-    failed: "失败",
-    cancelled: "已取消",
-  };
   for (const job of jobs.slice((state.jobsPage - 1) * size, state.jobsPage * size)) {
     const li = document.createElement("li");
     li.className = "job";
     const title = document.createElement("strong");
     title.className = "job-title";
-    const statusIcon = document.createElement("img");
-    statusIcon.src = job.status === "done" ? "/status-done.svg" : "/status-clock.svg";
-    statusIcon.alt = "";
     const titleText = document.createElement("span");
-    titleText.textContent = `${label[job.status] || job.status} · ${job.title || job.sessionId}`;
-    title.append(statusIcon, titleText);
+    titleText.className = "clamp";
+    titleText.textContent = `${statusLabels[job.status] || job.status} · ${job.title || job.sessionId}`;
+    title.append(statusIcon(job.status), titleText);
     const meta = document.createElement("small");
     meta.className = "secondary";
     const who = job.target ? `交给 ${official(job.target)}` : official(job.agent);
@@ -623,8 +640,8 @@ function renderJobs() {
     li.append(open);
     if (job.preview || job.command) {
       const code = document.createElement("code");
-      code.className = "job-command";
-      code.textContent = `计划命令：${job.command || job.preview}`;
+      code.className = "job-command secondary";
+      code.textContent = `计划命令:\n${job.command || job.preview}`;
       open.append(code);
     }
     if (job.error) {
@@ -633,11 +650,15 @@ function renderJobs() {
       err.textContent = job.error;
       li.append(err);
     }
+    const actions = document.createElement("div");
+    actions.className = "job-actions";
     if (job.status === "scheduled" || job.status === "waiting-quota" || job.status === "running") {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "ghost";
-      btn.textContent = "取消这条";
+      btn.className = "ghost job-cancel";
+      const text = document.createElement("span");
+      text.textContent = "取消";
+      btn.append(statusIcon("cancelled"), text);
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         try {
@@ -648,18 +669,27 @@ function renderJobs() {
           btn.disabled = false;
         }
       });
-      li.append(btn);
+      actions.append(btn);
     }
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "ghost";
-    remove.textContent = "删除这条";
+    remove.className = "ghost job-delete";
+    remove.dataset.id = job.id;
+    const deleteIcon = document.createElement("img");
+    deleteIcon.src = "/action-delete.svg";
+    deleteIcon.alt = "";
+    const deleteText = document.createElement("span");
+    deleteText.textContent = "删除";
+    remove.append(deleteIcon, deleteText);
+    remove.disabled = deletingJobs.has(job.id);
     remove.addEventListener("click", async () => {
-      if (!window.confirm("删除此计划？未执行的计划将停止等待；已启动的 Agent 不会停止。此操作不可撤销。")) return;
+      if (deletingJobs.has(job.id)) return;
+      deletingJobs.add(job.id);
       remove.disabled = true;
       try {
         await api(`/api/jobs/${encodeURIComponent(job.id)}`, { method: "DELETE" });
         ++jobsRevision;
+        ++selectionRevision;
         state.jobs = state.jobs.filter((item) => item.id !== job.id);
         if (state.job?.id === job.id) clearPick();
         renderJobs();
@@ -667,10 +697,17 @@ function renderJobs() {
         await loadJobs();
       } catch (err) {
         $("jobs-state").textContent = `删除失败：${err.message}`;
+      } finally {
+        deletingJobs.delete(job.id);
         remove.disabled = false;
+        for (const button of $("jobs").querySelectorAll(".job-delete")) {
+          if (button.dataset.id === job.id) button.disabled = false;
+        }
+        if (remove.isConnected) remove.focus();
       }
     });
-    li.append(remove);
+    actions.append(remove);
+    li.append(actions);
     list.append(li);
   }
   markJob();
@@ -694,6 +731,7 @@ async function loadJobs() {
         pick(state.picked, current, state.sessionMissing);
       } else {
         state.job = { ...state.job, status: current.status };
+        renderPickedStatus();
         syncGates();
       }
     }

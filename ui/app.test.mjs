@@ -12,7 +12,8 @@ function page() {
     addEventListener(type, handler) { this.handlers[type] = handler; },
     append(...children) { this.children.push(...children); },
     replaceChildren(...children) { this.children = children; },
-    setAttribute() {}, focus() {}, querySelectorAll: () => [],
+    attributes: {},
+    setAttribute(name, value) { this.attributes[name] = value; }, focus() {}, querySelectorAll: () => [],
   });
   const element = (id) => {
     if (!elements.has(id)) elements.set(id, {
@@ -34,7 +35,7 @@ function page() {
   let timerId = 0;
   const context = vm.createContext({
     argsHelp, clockMillis, delaySeconds, URLSearchParams, URL, location: { search: "" },
-    window: { confirm: () => true },
+    window: { confirm: () => { throw new Error("sandbox blocks native confirm"); } },
     document: {
       createElement: makeElement,
       getElementById: element, addEventListener() {},
@@ -60,6 +61,10 @@ function page() {
   vm.runInContext(source.slice(0, source.lastIndexOf("\nsyncWhen();")), context);
   vm.runInContext('state.picked = { agent: "claude", id: "original" };', context);
   element("args").value = "--test value";
+  element("use-when").checked = true;
+  element("jobs").querySelectorAll = (selector) => selector === ".job-delete"
+    ? element("jobs").children.flatMap(li => li.children.at(-1).children.filter(button => button.className === "ghost job-delete"))
+    : [];
   return {
     element, requests,
     evaluate: (script) => vm.runInContext(script, context),
@@ -88,7 +93,9 @@ test("plans filter and paginate with commands inside their main button", () => {
   const first = p.element("jobs").children[0].children[0];
   assert.equal(first.children[0].children[0].src, "/status-done.svg");
   assert.equal(first.children[0].children[0].alt, "");
-  assert.equal(first.children[2].textContent, "计划命令：claude --resume 0");
+  assert.equal(first.children[2].textContent, "计划命令:\nclaude --resume 0");
+  assert.equal(first.children[2].className, "job-command secondary");
+  assert.equal(first.children[0].children[1].className, "clamp");
   p.element("jobs-next").handlers.click();
   p.element("jobs-next").handlers.click();
   assert.equal(p.element("jobs").children.length, 3);
@@ -110,28 +117,133 @@ test("plans filter and paginate with commands inside their main button", () => {
   assert.equal(p.element("jobs-next").disabled, true);
 });
 
-test("plan deletion handles cancellation, failure and success", async () => {
+test("plan deletion is immediate, blocks duplicates, retries failures and ignores stale lists", async () => {
   const p = page();
   p.evaluate("state.jobs = [{ id: 'one', status: 'done', title: 'One' }]; renderJobs();");
-  const remove = p.element("jobs").children[0].children.at(-1);
-  p.evaluate("window.confirm = () => false;");
-  await remove.handlers.click();
-  assert.equal(p.requests.length, 0);
-  p.evaluate("window.confirm = () => true;");
+  const remove = p.element("jobs").children[0].children.at(-1).children.at(-1);
   const failed = remove.handlers.click();
+  await remove.handlers.click();
+  p.evaluate("renderJobs()");
+  const replacement = p.element("jobs").children[0].children.at(-1).children.at(-1);
+  assert.equal(replacement.disabled, true);
+  await replacement.handlers.click();
+  assert.equal(p.requests.length, 1);
   assert.equal(p.requests[0].method, "DELETE");
+  assert.equal(p.element("jobs").children.length, 1);
   p.requests[0].reject(new Error("disk unavailable"));
   await failed;
   assert.match(p.element("jobs-state").textContent, /删除失败/);
-  assert.equal(p.element("jobs").children.length, 1);
-  const success = remove.handlers.click();
-  p.requests[1].resolve({});
-  // Let deletion finish and its list refresh start.
+  assert.equal(remove.disabled, false);
+  assert.equal(replacement.disabled, false);
+  const stale = p.evaluate("loadJobs()");
+  const success = replacement.handlers.click();
+  p.requests[2].resolve({});
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(p.requests[2].path, "/api/jobs");
-  p.requests[2].resolve({ jobs: [] });
+  assert.equal(p.requests[3].path, "/api/jobs");
+  assert.equal(p.element("jobs").children.length, 0);
+  p.requests[1].resolve({ jobs: [{ id: "one", status: "done" }] });
+  await stale;
+  assert.equal(p.element("jobs").children.length, 0);
+  p.requests[3].resolve({ jobs: [] });
   await success;
   assert.equal(p.element("jobs").children.length, 0);
+});
+
+test("deleted plans cannot reopen from a pending session lookup", async () => {
+  const p = page();
+  p.evaluate("state.jobs = [{ id: 'one', agent: 'claude', sessionId: 'source', status: 'done' }]; renderJobs();");
+  const opening = p.element("jobs").children[0].children[0].handlers.click();
+  const deleting = p.element("jobs").children[0].children.at(-1).children.at(-1).handlers.click();
+  p.requests[1].resolve({});
+  await new Promise(resolve => setImmediate(resolve));
+  p.requests[0].resolve({ sessions: [{ agent: "claude", id: "source" }] });
+  await opening;
+  assert.equal(p.evaluate("state.job"), null);
+  assert.equal(p.element("jobs").children.length, 0);
+  p.requests[2].resolve({ jobs: [] });
+  await deleting;
+});
+
+test("plan status icons distinguish cancellation and failure without losing status text", () => {
+  const p = page();
+  p.evaluate(`state.jobs = ['scheduled', 'waiting-quota', 'running', 'done', 'cancelled', 'failed', 'future'].map(status => ({ id: status, status, title: 'Plan' })); renderJobs();`);
+  const titles = p.element("jobs").children.map(li => li.children[0].children[0]);
+  assert.deepEqual(titles.map(title => title.children[0].src), [
+    '/status-clock.svg', '/status-clock.svg', '/status-clock.svg', '/status-done.svg',
+    '/status-cancelled.svg', '/status-failed.svg', '/status-clock.svg',
+  ]);
+  assert.deepEqual(titles.map(title => title.children[1].textContent), [
+    '等待时刻 · Plan', '等待额度 · Plan', '正在打开 · Plan', '已打开终端 · Plan',
+    '已取消 · Plan', '失败 · Plan', 'future · Plan',
+  ]);
+});
+
+test("picked status follows polling without losing edits and clears on exit", async () => {
+  const p = page();
+  p.evaluate(`state.agents = [{ id: 'claude', name: 'Claude', icon: 'claude.svg' }];
+    pick({ agent: 'claude', id: 'source' }, { id: 'one', status: 'scheduled', preview: 'resume' });`);
+  assert.equal(p.element("picked-status").children[0].alt, "等待时刻");
+  assert.equal(p.element("picked-icon").children[0].src, "/icons/claude.svg");
+  assert.equal(p.element("cmd-label").textContent, "计划命令:");
+  p.element("args").value = "--unsaved";
+  for (const status of ["waiting-quota", "done", "failed", "cancelled"]) {
+    const loading = p.evaluate("loadJobs()");
+    p.requests.at(-1).resolve({ jobs: [{ id: "one", status, preview: "resume" }] });
+    await loading;
+    const expected = { "waiting-quota": "等待额度", done: "已打开终端", failed: "失败", cancelled: "已取消" };
+    assert.equal(p.element("picked-status").children[0].alt, expected[status]);
+    if (status === "waiting-quota") assert.equal(p.element("args").value, "--unsaved");
+    assert.equal(p.element("picked-icon").children[0].src, "/icons/claude.svg");
+  }
+  p.element("exit-edit").handlers.click();
+  assert.equal(p.element("picked-status").hidden, true);
+  assert.equal(p.element("picked-status").children.length, 0);
+  p.evaluate(`pick(state.picked, { id: 'one', status: 'done' }); clearPick();`);
+  assert.equal(p.element("picked-status").children.length, 0);
+});
+
+test("agent choices keep names compact and unavailable choices accessible", () => {
+  const p = page();
+  p.evaluate(`state.agents = [{ id: 'claude', name: 'Claude', icon: 'claude.svg' }];
+    pick({ agent: 'claude', id: 'source', carry: [{ agent: 'codex' }] },
+      { id: 'one', status: 'scheduled', target: 'missing' });`);
+  const choices = p.element("agents").children;
+  assert.deepEqual(choices.map(label => label.children.at(-1).textContent), ["Claude", "codex", "missing"]);
+  assert.equal(choices[0].children[0].className, "live");
+  assert.equal(choices[0].children[1].attributes["aria-label"], "Claude，原会话智能体");
+  assert.equal(choices[0].children[2].src, "/icons/claude.svg");
+  assert.equal(choices[2].children[0].disabled, true);
+  assert.equal(choices[2].children[0].attributes["aria-label"], "missing，不可接管");
+  assert.equal(choices[2].children[0].attributes["aria-describedby"], "agents-hint");
+});
+
+test("cancel keeps action icons, reports failure and leaves only right-side deletion on success", async () => {
+  const p = page();
+  p.evaluate(`state.jobs = [{ id: 'one', status: 'scheduled' }]; renderJobs();`);
+  const actions = p.element("jobs").children[0].children.at(-1);
+  assert.equal(actions.className, "job-actions");
+  const [cancel, remove] = actions.children;
+  assert.equal(cancel.className, "ghost job-cancel");
+  assert.equal(cancel.children[0].src, "/status-cancelled.svg");
+  assert.equal(cancel.children[1].textContent, "取消");
+  assert.equal(remove.className, "ghost job-delete");
+  assert.equal(remove.children[0].src, "/action-delete.svg");
+  assert.equal(remove.children[1].textContent, "删除");
+  const failed = cancel.handlers.click();
+  assert.equal(p.requests[0].path, "/api/jobs/one/cancel");
+  assert.equal(p.requests[0].method, "POST");
+  p.requests[0].reject(new Error("cancel failed"));
+  await failed;
+  assert.equal(cancel.disabled, false);
+  assert.equal(p.element("jobs-state").textContent, "cancel failed");
+  const success = cancel.handlers.click();
+  p.requests[1].resolve({});
+  await new Promise(resolve => setImmediate(resolve));
+  p.requests[2].resolve({ jobs: [{ id: "one", status: "cancelled" }] });
+  await success;
+  const remaining = p.element("jobs").children[0].children.at(-1).children;
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].className, "ghost job-delete");
 });
 
 test("target changes update help and placeholder without replacing entered args", () => {
@@ -151,7 +263,8 @@ test("late preview successes and errors cannot overwrite the current target", as
     p.refresh();
     const old = p.fire();
     p.select("codex");
-    assert.equal(p.element("preview").hidden, true);
+    assert.equal(p.element("preview").hidden, false);
+    assert.equal(p.element("preview").textContent, "-");
     const current = p.fire();
     assert.equal(p.requests[1].body.target, "codex");
     assert.equal(p.requests[1].body.agent, "claude");
@@ -195,7 +308,62 @@ test("preview invalidation happens before debounce and after deselection", async
     else p.select("codex");
     p.requests[0].resolve({ command: "stale command" });
     await old;
-    assert.equal(p.element("preview").hidden, true);
+    assert.equal(p.element("preview").hidden, false);
+    assert.equal(p.element("preview").textContent, "-");
     assert.notEqual(p.element("preview").textContent, "stale command");
   }
+});
+
+test("preview stays reserved for loading, invalid conditions, unavailable commands and errors", async () => {
+  const p = page();
+  for (const view of [{ command: "resume", fireError: "invalid time" }, { note: "unavailable" }, null]) {
+    p.refresh();
+    assert.equal(p.element("preview").textContent, "-");
+    assert.equal(p.element("preview").hidden, false);
+    assert.equal(p.element("cmd-label").hidden, false);
+    const pending = p.fire();
+    if (view) p.requests.at(-1).resolve(view);
+    else p.requests.at(-1).reject(new Error("network failed"));
+    await pending;
+    assert.equal(p.element("preview").textContent, "-");
+    assert.equal(p.element("preview").hidden, false);
+  }
+  p.refresh();
+  const stale = p.fire();
+  p.element("use-when").checked = false;
+  p.refresh();
+  p.requests.at(-1).resolve({ command: "stale" });
+  await stale;
+  assert.equal(p.element("preview").textContent, "-");
+  assert.equal(p.element("form-error").textContent, " ");
+  assert.equal(p.requests.length, 4);
+});
+
+test("finished plan details retain the saved command despite an old preview", async () => {
+  const p = page();
+  p.refresh();
+  const old = p.fire();
+  p.evaluate("pick(state.picked, { id: 'one', status: 'done', command: 'saved command', preview: 'saved preview' })");
+  p.requests[0].resolve({ command: "stale" });
+  await old;
+  assert.equal(p.element("preview").textContent, "saved command");
+  assert.equal(p.element("preview").hidden, false);
+  p.evaluate("pick(state.picked, { id: 'one', status: 'cancelled', preview: 'saved preview' })");
+  assert.equal(p.element("preview").textContent, "saved preview");
+  p.evaluate("pick(state.picked, { id: 'one', status: 'failed' })");
+  assert.equal(p.element("preview").textContent, "-");
+});
+
+test("markup and styles keep preview visible, primary exit and compact touch actions", () => {
+  const html = fs.readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const css = fs.readFileSync(new URL("./app.css", import.meta.url), "utf8");
+  assert.match(html, /<pre id="preview" class="preview">-<\/pre>/);
+  assert.match(html, /<button type="button" class="primary" id="exit-edit"/);
+  assert.doesNotMatch(html, /<dialog/);
+  assert.match(css, /\.conditions > \.block > h2 \{ font-size: 18px/);
+  assert.match(css, /h2 \{ font-size: 15px/);
+  assert.match(css, /button\[type="submit"\], button\.primary \{/);
+  assert.match(css, /button\.ghost \{\s+min-height: 44px/);
+  assert.match(css, /\.job-cancel \{[^}]*justify-self: start/);
+  assert.match(css, /\.job-delete \{[^}]*justify-self: end/);
 });

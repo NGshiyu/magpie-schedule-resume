@@ -2,7 +2,7 @@
 
 <img src="page/icon.svg" alt="Schedule Resume icon" width="112" height="112">
 
-# @magpie-schedule-resume
+# magpie-schedule-resume
 
 A Magpie utility plugin with a scheduling page and local service. Resume an agent session at a chosen time or when quota recovers; the plugin does not register a model provider.
 
@@ -27,7 +27,9 @@ Open “Schedule resume” in Magpie. Default port: `3488`, configurable with th
 2. Resume with the original agent or choose another agent to take over. Optionally add arguments and a question, review the command, and schedule it.
 3. Filter and page through plans on the right. Pending plans can be edited or cancelled; any plan can be deleted. Deletion stops pending scheduling, but does not stop a launched agent or delete its source session.
 
-“Executed” means the launch command was issued, not that the task finished. Keep Magpie running until launch. On macOS, the agent runs interactively in Terminal; permission prompts, exhausted quota, sleep, or closing the terminal can interrupt work.
+“Executed” means the launch command was issued, not that the task finished. Time and quota conditions use 18px headings, share equal columns, and stack on narrow screens. Agent choices show official icons and names; a green dot marks the original. Colored status icons also appear in plan details and follow status changes. Command preview stays visible, showing `-` while loading or unavailable; completed plans show their saved command. Exit plan details uses the primary button style. Compact Cancel and Delete buttons stay left and right. Delete sends the request immediately without confirmation; the plan remains until deletion is persisted. Failures are shown and can be retried.
+
+Keep Magpie running until launch. On macOS, the agent runs interactively in Terminal; permission prompts, exhausted quota, sleep, or closing the terminal can interrupt work.
 
 ## Design
 
@@ -75,7 +77,9 @@ magpie plugin on magpie-schedule-resume
 2. 使用原 Agent 恢复，或选择其他 Agent 接管。可填写附加参数与本次问题，核对命令后排入计划。
 3. 在右侧筛选、翻页查看计划。待执行计划可编辑或取消，所有计划均可删除。删除会停止待执行调度，不会终止已启动的 Agent，也不会删除源会话。
 
-「已执行」仅表示启动命令已发出，不代表任务完成。启动前须保持 Magpie 运行。macOS 在 Terminal 中交互执行；权限确认、额度耗尽、休眠或关闭终端可能中断任务。
+「已执行」仅表示启动命令已发出，不代表任务完成。等待额度与定时执行使用 18px 标题，等宽并排，窄屏堆叠。Agent 选项显示官方图标与名称，绿点标记原 Agent。彩色状态图标同步显示于计划详情，并随状态变化更新。命令预览始终保留，加载中或不可用时显示 `-`；已结束计划显示保存的命令。退出计划详情使用主按钮样式。取消与删除按钮保持紧凑，分别居左、居右。点击删除立即发出请求，无确认框；持久化成功后才移除计划。失败显示原因，可重试。
+
+启动前须保持 Magpie 运行。macOS 在 Terminal 中交互执行；权限确认、额度耗尽、休眠或关闭终端可能中断任务。
 
 ## 设计思路
 

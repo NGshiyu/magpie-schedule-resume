@@ -51,7 +51,7 @@ function page({ token = "old-token", href = "http://127.0.0.1:3488/?theme=light"
   let timerId = 0;
   const navigations = [];
   const context = vm.createContext({
-    crypto: webcrypto, TextEncoder, __SR_TOKEN: token,
+    crypto: webcrypto, TextEncoder, AbortSignal, __SR_TOKEN: token,
     argsHelp, carryNote, localTimestamp, planPreview, previewLoading, URLSearchParams, URL,
     location: { href, search: new URL(href).search, replace(url) { navigations.push(String(url)); } },
     window: { confirm: () => { throw new Error("sandbox blocks native confirm"); } },
@@ -102,6 +102,41 @@ function page({ token = "old-token", href = "http://127.0.0.1:3488/?theme=light"
   };
 }
 
+test("saved quota summaries keep users without live quota data", () => {
+  const p = page();
+  const text = p.evaluate(`waitText({ op: 'or', gates: [
+    { account: 'codex/alice / Team', window: '5 hours' },
+    { account: 'codex/bob', window: '5 hours' }
+  ] })`);
+  assert.equal(text, "额度任一：codex/alice / Team 5 hours、codex/bob 5 hours");
+  assert.equal(p.evaluate("waitText('codex/alice')"), "额度 codex/alice");
+});
+
+test("logs show local timestamps, empty history and keep expansion and focus on polling", async () => {
+  const p = page();
+  p.evaluate("state.jobs = [{ id: 'one', status: 'scheduled' }]; renderJobs()");
+  const details = p.element("jobs").querySelector(".job-log");
+  const summary = details.querySelector(".job-log-summary");
+  assert.equal(details.tagName, "DETAILS");
+  assert.equal(summary.tagName, "SUMMARY");
+  assert.equal(details.children[1].children[0].textContent, "暂无日志");
+  details.open = true;
+  summary.focus();
+  const loading = p.evaluate("loadJobs()");
+  p.requests[0].resolve({ jobs: [{ id: "one", status: "waiting-quota", log: ["2026-12-03T10:00:00.000Z 额度判断 <script>literal</script>", "legacy entry"] }] });
+  await loading;
+  assert.equal(p.element("jobs").querySelector(".job-log"), details);
+  assert.equal(details.open, true);
+  assert.equal(p.focused(), summary);
+  assert.equal(summary.textContent, "日志（2）");
+  const rows = details.children[1].children;
+  assert.equal(rows[0].children[0].tagName, "TIME");
+  assert.equal(rows[0].children[0].dateTime, "2026-12-03T10:00:00.000Z");
+  assert.equal(rows[0].children[1].textContent, "额度判断 <script>literal</script>");
+  assert.equal(rows[1].textContent, "legacy entry");
+  assert.equal(rows.length, 2);
+});
+
 test("saving renders the returned plan before dispatch and ignores stale polling", async () => {
   const p = page();
   p.element("jobs-filter").value = "done";
@@ -122,7 +157,8 @@ test("saving renders the returned plan before dispatch and ignores stale polling
   assert.equal(p.element("jobs").querySelector(".job-open").dataset.id, "new");
   assert.equal(p.element("jobs-filter").value, "all");
   assert.equal(p.element("jobs-page").textContent, "1/1");
-  assert.match(p.element("save-state").textContent, /等待启用/);
+  assert.match(p.element("save-state").textContent, /待自动校验/);
+  assert.equal(p.requests[1].body.deferValidation, true);
   p.requests[0].resolve({ jobs: [] });
   await stale;
   await p.evaluate("loadJobs()");
@@ -137,24 +173,53 @@ test("saving renders the returned plan before dispatch and ignores stale polling
   p.requests[2].reject(new Error("offline"));
   await saving;
   assert.equal(p.evaluate("state.saving"), false);
-  assert.match(p.element("jobs-state").textContent, /启用未确认.*offline/);
+  assert.match(p.element("jobs-state").textContent, /调度未确认.*offline/);
   assert.notEqual(p.element("save-state").textContent, "已排入计划。");
-  const retry = p.element("jobs").querySelector(".job-activate").click();
-  await p.element("jobs").querySelector(".job-activate").click();
+  assert.equal(p.element("jobs").querySelector(".job-activate"), undefined);
+  const retry = p.evaluate("loadJobs()");
+  p.requests[3].resolve({ jobs: [saved] });
+  await new Promise(resolve => setImmediate(resolve));
+  await p.evaluate("loadJobs()");
   p.frame(); p.frame();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(p.requests.length, 4);
-  p.requests[3].resolve({ job: { ...saved, status: "scheduled" } });
+  assert.equal(p.requests.length, 5);
+  p.requests[4].resolve({ job: { ...saved, status: "scheduled" } });
   await retry;
   assert.equal(p.element("jobs").querySelector(".job-activate"), undefined);
   assert.equal(p.evaluate("state.job.status"), "scheduled");
 });
 
+test("loading legacy pending plans displays each before automatic dispatch", async () => {
+  const p = page();
+  p.element("jobs-filter").value = "done";
+  const jobs = ["one", "two"].map(id => ({ id, status: "pending-activation", activation: id }));
+  const loading = p.evaluate("loadJobs()");
+  p.requests[0].resolve({ jobs });
+  await new Promise(resolve => setImmediate(resolve));
+  for (let i = 0; i < jobs.length; i++) {
+    assert.equal(p.element("jobs").querySelector(".job-open").dataset.id, jobs[i].id);
+    assert.equal(p.element("jobs").querySelector(".job-activate"), undefined);
+    assert.equal(p.requests.length, i + 1);
+    p.frame();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(p.requests.length, i + 1);
+    p.frame();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(p.requests[i + 1].path, `/api/jobs/${jobs[i].id}/activate`);
+    p.requests[i + 1].resolve({ job: { ...jobs[i], status: "scheduled" } });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await loading;
+  assert.equal(p.evaluate("activatingJobs.size"), 0);
+  assert.equal(p.evaluate("state.jobs.every(job => job.status === 'scheduled')"), true);
+});
+
 test("activation retry renders the completed command and invalidates pending previews", async () => {
   const p = page();
+  p.refresh();
+  const preview = p.fire();
   p.evaluate(`pick(state.picked, { id: 'one', status: 'pending-activation', activation: 'v',
     preview: 'claude --resume <新会话>', carry: true, timing: { when: 'delay', h: 0, m: 0, s: 0 } });`);
-  const preview = p.fire();
   const activating = p.evaluate("activateSavedJob(state.job)");
   p.frame(); p.frame();
   await new Promise(resolve => setImmediate(resolve));

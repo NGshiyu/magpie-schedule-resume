@@ -401,7 +401,7 @@ button.ghost {
   cursor: pointer;
 }
 
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible {
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -484,6 +484,13 @@ hr {
 .job-delete { grid-column: 2; justify-self: end; }
 /* Icon colors encode warning versus destructive action; labels remain neutral for theme contrast. */
 .job-actions img { width: 18px; height: 18px; }
+
+/* Keep timestamps distinct and long account/command text within the card. */
+.job-log { width: 100%; min-width: 0; }
+.job-log summary { cursor: pointer; min-height: 44px; padding: 12px 4px; }
+.job-log-entries { overflow-wrap: anywhere; }
+.job-log-entries p { margin: 0 0 12px; white-space: pre-wrap; }
+.job-log-entries time { display: block; font-weight: 600; }
 
 .quota-name { font-weight: 600; margin: 12px 0 0; }
 

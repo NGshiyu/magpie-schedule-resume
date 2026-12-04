@@ -27,6 +27,7 @@ if (params.get("theme") === "dark" || params.get("theme") === "light") {
 let authReloading = false;
 async function api(path, opts) {
   const res = await fetch(path, {
+    signal: AbortSignal.timeout(300_000),
     ...opts,
     headers: {
       "content-type": "application/json",
@@ -221,7 +222,7 @@ function renderSessions() {
 }
 
 const statusLabels = {
-  "pending-activation": "等待启用（尚未执行）",
+  "pending-activation": "已保存，待自动校验",
   scheduled: "等待时刻", "waiting-quota": "等待额度", running: "正在打开",
   done: "已打开终端", failed: "失败", cancelled: "已取消",
 };
@@ -549,7 +550,7 @@ function refreshPreview() {
   const help = argsHelp(target);
   $("args-hint").textContent = help.hint;
   $("args").placeholder = help.placeholder;
-  if (state.job && (state.sessionMissing || !canEdit(state.job))) {
+  if (state.job && (state.job.status === "pending-activation" || state.sessionMissing || !canEdit(state.job))) {
     const job = state.job;
     $("preview").textContent = planPreview({ ...job, command: job.command || job.preview, timed: $("use-when").checked });
     $("preview-note").textContent = job.carry ? carryNote : job.note || "";
@@ -585,9 +586,9 @@ function refreshPreview() {
 
 function waitText(w) {
   if (!w) return "";
-  if (typeof w === "string") return `额度 ${w.split("/")[0]}`;
+  if (typeof w === "string") return `额度 ${w}`;
   const op = w.op === "or" ? "任一" : "全部";
-  const names = (w.gates || []).map((g) => `${String(g.account).split("/")[0]} ${g.window}`).join("、");
+  const names = (w.gates || []).map((g) => `${g.account} ${g.window}`).join("、");
   return `额度${op}：${names}`;
 }
 
@@ -652,16 +653,17 @@ async function activateSavedJob(job) {
     if (state.job?.id === job.id) {
       state.job = active;
       renderPickedStatus();
-      if (!canEdit(active)) refreshPreview();
+      refreshPreview();
     }
+    if (active.status === "failed") throw new Error(active.error || "计划校验失败");
     return active;
   } catch (err) {
-    $("jobs-state").textContent = `启用未确认：${err.message}。请刷新查看状态；仍等待启用时可重试。`;
+    $("jobs-state").textContent = `自动校验或调度未确认：${err.message}。将自动读取状态并重试。`;
     throw err;
   } finally {
     ++jobsRevision;
     activatingJobs.delete(job.id);
-    // Preserve the error message while restoring retry controls.
+    // Preserve the error message while restoring controls.
     const message = $("jobs-state").textContent;
     renderJobs();
     $("jobs-state").textContent = message;
@@ -672,6 +674,8 @@ async function activateSavedJob(job) {
 function renderJobs() {
   const list = $("jobs");
   const focusedId = document.activeElement?.closest(".job-open")?.dataset.id;
+  const focusedLogId = document.activeElement?.closest(".job-log-summary")?.dataset.id;
+  const logs = new Map([...list.querySelectorAll(".job-log")].map((el) => [el.dataset.id, el]));
   list.replaceChildren();
   const filter = $("jobs-filter").value;
   const jobs = [state.localSave, ...state.jobs].filter(Boolean).filter((job) => filter === "done" ? job.status === "done"
@@ -740,17 +744,48 @@ function renderJobs() {
       err.textContent = job.error;
       li.append(err);
     }
+    const details = logs.get(job.id) || document.createElement("details");
+    details.className = "job-log";
+    details.dataset.id = job.id;
+    let summary = details.querySelector(".job-log-summary");
+    if (!summary) {
+      summary = document.createElement("summary");
+      summary.className = "job-log-summary";
+      summary.dataset.id = job.id;
+      details.append(summary);
+    }
+    const entries = Array.isArray(job.log) ? job.log : [];
+    summary.textContent = `日志（${entries.length}）`;
+    const content = JSON.stringify(entries);
+    if (details.dataset.content !== content) {
+      const history = document.createElement("div");
+      history.className = "job-log-entries";
+      if (!entries.length) {
+        const note = document.createElement("p");
+        note.textContent = "暂无日志";
+        history.append(note);
+      }
+      for (const entry of entries) {
+        const row = document.createElement("p");
+        const text = String(entry);
+        const match = /^(\d{4}-\d{2}-\d{2}T\S+) (.*)$/s.exec(text);
+        const date = match && new Date(match[1]);
+        if (date && Number.isFinite(date.getTime())) {
+          const time = document.createElement("time");
+          time.dateTime = match[1];
+          time.textContent = date.toLocaleString();
+          const message = document.createElement("span");
+          message.textContent = match[2];
+          row.append(time, message);
+        } else row.textContent = text;
+        history.append(row);
+      }
+      details.replaceChildren(summary, history);
+      details.dataset.content = content;
+    }
+    li.append(details);
     const actions = document.createElement("div");
     actions.className = "job-actions";
-    if (job.status === "pending-activation") {
-      const activate = document.createElement("button");
-      activate.type = "button";
-      activate.className = "ghost job-activate";
-      activate.textContent = "启用计划";
-      activate.disabled = activatingJobs.has(job.id);
-      activate.addEventListener("click", () => activateSavedJob(job).catch(() => {}));
-      actions.append(activate);
-    }
     if (canEdit(job) || job.status === "running") {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -809,6 +844,7 @@ function renderJobs() {
     li.append(actions);
     list.append(li);
     if (job.id === focusedId) open.focus({ preventScroll: true });
+    if (job.id === focusedLogId) summary.focus({ preventScroll: true });
   }
   markJob();
 }
@@ -835,6 +871,9 @@ async function loadJobs() {
         renderPickedStatus();
         syncGates();
       }
+    }
+    for (const job of jobs.filter((job) => job.status === "pending-activation")) {
+      await activateSavedJob(job).catch(() => {});
     }
   } catch (err) {
     if (revision !== jobsRevision) return;
@@ -993,7 +1032,7 @@ $("form").addEventListener("submit", async (ev) => {
   const error = quotaValidation();
   if (error) $("form-error").textContent = error;
   if ($("plan").disabled) return;
-  const body = { ...formBody(), requestId: crypto.randomUUID() };
+  const body = { ...formBody(), requestId: crypto.randomUUID(), deferValidation: true };
   await savePlan(body, state.job, selectionRevision, state.picked.title || state.picked.id);
 });
 
@@ -1020,12 +1059,12 @@ async function savePlan(body, job, revision, title) {
     if (revision === selectionRevision) {
       pick(state.picked, saved);
       revision = selectionRevision;
-      $("save-state").textContent = "计划已保存，等待启用。";
+      $("save-state").textContent = "计划已保存，待自动校验。";
       $("save-state").hidden = false;
       $("save-state").focus();
     }
     await activateSavedJob(saved);
-    if (revision === selectionRevision) $("save-state").textContent = job ? "已覆盖并启用此计划。" : "已排入计划。";
+    if (revision === selectionRevision) $("save-state").textContent = job ? "已覆盖并排入计划。" : "已排入计划。";
   } catch (err) {
     if (state.localSave) {
       state.localSave.error = err.message;

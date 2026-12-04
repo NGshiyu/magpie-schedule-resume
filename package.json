@@ -1,6 +1,6 @@
 {
   "name": "magpie-schedule-resume",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "description": "计划恢复：按智能体列出 magpie 会话，到点、倒计时、额度恢复后在原会话或 carry 到其他智能体里打开。",
   "type": "module",
   "main": "./index.mjs",

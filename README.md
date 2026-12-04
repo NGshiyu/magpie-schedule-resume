@@ -6,6 +6,8 @@
 
 Resume an agent session later, or wait until quota is available.
 
+Version baseline: **0.0.1**.
+
 **[English](#installation)** · **[简体中文](#计划恢复)**
 
 </div>
@@ -72,6 +74,8 @@ Logs for launched, failed, or cancelled plans are cleared 24 hours after the pla
 # 计划恢复
 
 让 Agent 会话到点继续，或等额度恢复后再运行。
+
+版本基线：**0.0.1**。
 
 **[English](#installation)** · **[简体中文](#计划恢复)**
 

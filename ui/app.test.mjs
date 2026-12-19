@@ -11,6 +11,8 @@ function page({ token = "old-token", href = "http://127.0.0.1:3488/?theme=light"
   let focused;
   const makeElement = (tag = "div") => ({
     tagName: tag.toUpperCase(), value: "", textContent: "", hidden: false, dataset: {}, children: [], handlers: {},
+    get src() { return this.source ? new URL(this.source, href).pathname : ""; },
+    set src(value) { this.source = value; },
     addEventListener(type, handler) { this.handlers[type] = handler; },
     append(...children) { children.forEach(child => { child.parentElement = this; }); this.children.push(...children); },
     replaceChildren(...children) { this.children = []; this.append(...children); },
@@ -71,8 +73,9 @@ function page({ token = "old-token", href = "http://127.0.0.1:3488/?theme=light"
     setTimeout(callback) { timers.set(++timerId, callback); return timerId; },
     clearTimeout(id) { timers.delete(id); },
     fetch(path, options) {
+      const url = new URL(path, href);
       return new Promise((resolve, reject) => requests.push({
-        path, method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined, reject,
+        path: url.pathname + url.search, method: options?.method, body: options?.body ? JSON.parse(options.body) : undefined, reject,
         resolve: (body, status = 200) => resolve({ ok: status >= 200 && status < 300, status, json: async () => body }),
       }));
     },
@@ -101,6 +104,50 @@ function page({ token = "old-token", href = "http://127.0.0.1:3488/?theme=light"
     },
   };
 }
+
+test("page assets, module imports, icons and API calls retain the service proxy path", async () => {
+  const html = fs.readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const script = fs.readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const assets = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(match => match[1]);
+  assets.push(script.match(/^import .* from "([^"]+)"/)[1]);
+  for (const prefix of ["/", "/_magpie/service/test/"]) {
+    const href = `https://example.test${prefix}?theme=dark`;
+    assert.deepEqual(assets.map(asset => new URL(asset, href).pathname),
+      ["app.css", "app.js", "schedule.mjs"].map(file => prefix + file));
+    const p = page({ href });
+    p.evaluate("state.agents = [{ id: 'claude', icon: 'claude.svg' }]");
+    assert.equal(p.evaluate("iconEl('claude').src"), prefix + "icons/claude.svg");
+    for (const [status, file] of Object.entries({ done: "done", cancelled: "cancelled", failed: "failed", scheduled: "clock" })) {
+      assert.equal(p.evaluate(`statusIcon('${status}').src`), prefix + `status-${file}.svg`);
+    }
+    p.evaluate("state.jobs = [{ id: 'one', status: 'scheduled' }]; renderJobs()");
+    assert.equal(p.element("jobs").querySelector(".job-delete").children[0].src, prefix + "action-delete.svg");
+    const sessions = p.evaluate('api("/api/sessions?limit=300")');
+    assert.equal(p.requests[0].path, prefix + "api/sessions?limit=300");
+    p.requests[0].resolve({ sessions: [{ id: "visible-session" }] });
+    assert.equal((await sessions).sessions[0].id, "visible-session");
+  }
+});
+
+test("bridge navigation preserves the service directory and query without waiting for port options", async () => {
+  const source = fs.readFileSync(new URL("../page/boot.js", import.meta.url), "utf8");
+  for (const service of ["https://example.test/_magpie/service/test", "https://example.test/_magpie/service/test/?route=fixture"]) {
+    const navigations = [];
+    let optionReads = 0;
+    await vm.runInNewContext(source, {
+      URL, URLSearchParams,
+      window: { magpie: { ready: Promise.resolve({ dark: true }), service,
+        options: { get() { optionReads++; return {}; } } } },
+      location: { replace(url) { navigations.push(url); } },
+      setInterval() {},
+    });
+    const expected = new URL(service);
+    expected.pathname = "/_magpie/service/test/";
+    expected.searchParams.set("theme", "dark");
+    assert.deepEqual(navigations, [expected.href]);
+    assert.equal(optionReads, 0);
+  }
+});
 
 test("saved quota summaries keep users without live quota data", () => {
   const p = page();

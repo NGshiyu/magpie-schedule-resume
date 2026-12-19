@@ -13,10 +13,12 @@
     const s = window.magpie?.service;
     if (typeof s === "string" && /^https?:\/\//.test(s)) service = s;
   } catch { /* older magpie */ }
-  try {
-    const o = await window.magpie?.options?.get?.();
-    if (o && Number.isFinite(Number(o.port)) && Number(o.port) > 0) port = Number(o.port);
-  } catch { /* default port */ }
+  if (!service) {
+    try {
+      const o = await window.magpie?.options?.get?.();
+      if (o && Number.isFinite(Number(o.port)) && Number(o.port) > 0) port = Number(o.port);
+    } catch { /* default port */ }
+  }
 
   const q = new URLSearchParams();
   if (theme) q.set("theme", theme);
@@ -38,7 +40,10 @@
   }
 
   if (service) {
-    openWhenUp(port, `${service}?${q}`);
+    const target = new URL(service);
+    if (!target.pathname.endsWith("/")) target.pathname += "/";
+    if (theme) target.searchParams.set("theme", theme);
+    openWhenUp(port, target.href);
     return;
   }
   const target = `http://127.0.0.1:${port}/?${q}`;

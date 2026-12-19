@@ -1,4 +1,4 @@
-import { argsHelp, carryNote, localTimestamp, planPreview, previewLoading } from "/schedule.mjs";
+import { argsHelp, carryNote, localTimestamp, planPreview, previewLoading } from "./schedule.mjs";
 
 const $ = (id) => document.getElementById(id);
 const state = {
@@ -26,7 +26,7 @@ if (params.get("theme") === "dark" || params.get("theme") === "light") {
 
 let authReloading = false;
 async function api(path, opts) {
-  const res = await fetch(path, {
+  const res = await fetch(`.${path}`, {
     signal: AbortSignal.timeout(300_000),
     ...opts,
     headers: {
@@ -72,7 +72,7 @@ function iconEl(id, large) {
   if (!file) return letter(id, large);
   const img = document.createElement("img");
   if (large) img.className = "lg";
-  img.src = `/icons/${encodeURIComponent(file)}`;
+  img.src = `./icons/${encodeURIComponent(file)}`;
   img.alt = "";
   img.width = large ? 28 : 20;
   img.height = large ? 28 : 20;
@@ -229,9 +229,9 @@ const statusLabels = {
 
 function statusIcon(status) {
   const img = document.createElement("img");
-  img.src = status === "done" ? "/status-done.svg"
-    : status === "cancelled" ? "/status-cancelled.svg"
-    : status === "failed" ? "/status-failed.svg" : "/status-clock.svg";
+  img.src = status === "done" ? "./status-done.svg"
+    : status === "cancelled" ? "./status-cancelled.svg"
+    : status === "failed" ? "./status-failed.svg" : "./status-clock.svg";
   img.alt = "";
   return img;
 }
@@ -810,7 +810,7 @@ function renderJobs() {
     remove.className = "ghost job-delete";
     remove.dataset.id = job.id;
     const deleteIcon = document.createElement("img");
-    deleteIcon.src = "/action-delete.svg";
+    deleteIcon.src = "./action-delete.svg";
     deleteIcon.alt = "";
     const deleteText = document.createElement("span");
     deleteText.textContent = "删除";
